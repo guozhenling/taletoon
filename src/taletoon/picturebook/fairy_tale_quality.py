@@ -653,81 +653,117 @@ def evaluate_adaptation_quality(plan: Any) -> dict[str, Any]:
 
     返回 ``{"blocked": bool, "issues": [...]}``，每个 issue 可定位到 episode/frame/beat。
     """
-    issues: list[dict[str, Any]] = []
-    source_beats: list[Any] = list(getattr(plan, "source_beats", []) or [])
     story_map: list[Any] = list(getattr(plan, "story_map", []) or [])
     map_ids = [getattr(n, "beat_id", "") for n in story_map]
+    issues: list[dict[str, Any]] = []
+    issues += _planning_error_issues(plan)
+    if getattr(plan, "story_quality_contract_version", "legacy") == "fairy_tale_v3":
+        issues += _v3_trace_issues(plan, map_ids)
+    required_beat_ids = _required_source_beat_ids(plan)
+    coverage_issues, missing_beat_ids = _source_coverage_issues(required_beat_ids, map_ids)
+    issues += coverage_issues
+
+    episodes: list[Any] = list(getattr(plan, "episodes", []) or [])
+    # A pure adaptation draft (no episodes yet) is not blocked for missing episodes;
+    # episode-level gates only apply once episodes exist (i.e. after episode-plan).
+    if episodes:
+        issues += _episode_plan_issues(plan, episodes, map_ids)
+    elif not getattr(plan, "source_beats", None):
+        issues.append(_issue("episodes.empty", 0, "改编没有剧集"))
+
+    order_violated = any(issue["code"] == "coverage.beat_order_violation" for issue in issues)
+    coverage = {
+        "required_count": len(required_beat_ids),
+        "covered_count": len(required_beat_ids) - len(missing_beat_ids),
+        "missing_beat_ids": missing_beat_ids,
+        "ordered": not order_violated,
+        "complete": not missing_beat_ids and not order_violated,
+    }
+    issues.sort(
+        key=lambda issue: (
+            int(issue.get("episode_no", 0) or 0),
+            int(issue.get("frame_no", 0) or 0),
+            str(issue.get("code", "")),
+            json.dumps(issue.get("details", {}), ensure_ascii=True, sort_keys=True),
+        )
+    )
+    return {"blocked": bool(issues), "issues": issues, "source_beat_coverage": coverage}
+
+
+def _planning_error_issues(plan: Any) -> list[dict[str, Any]]:
     planning_error = getattr(plan, "error", None)
     if (
-        getattr(plan, "status", "") in {"storyboard_revision_required", "comic_page_revision_required"}
-        and planning_error is not None
+        getattr(plan, "status", "") not in {"storyboard_revision_required", "comic_page_revision_required"}
+        or planning_error is None
     ):
+        return []
+    return [
+        _issue(
+            str(getattr(planning_error, "code", "storyboard_schema_invalid")),
+            0,
+            str(getattr(planning_error, "message", "分镜规划需要修订")),
+        )
+    ]
+
+
+def _v3_trace_issues(plan: Any, map_ids: list[str]) -> list[dict[str, Any]]:
+    """v3 contracts must remain traceable and independently reviewable."""
+    issues: list[dict[str, Any]] = []
+    facts = list(getattr(plan, "story_fact_ledger", []) or [])
+    fact_ids = {str(getattr(fact, "fact_id", "")) for fact in facts}
+    # Story-map nodes identify source beats; facts have their own stable IDs.
+    # A beat may legitimately expand into multiple facts, so coverage is
+    # checked through source_beat_id rather than comparing the two ID spaces.
+    covered_source_beat_ids = {
+        str(getattr(fact, "source_beat_id", "") or getattr(fact, "fact_id", "")) for fact in facts
+    }
+    missing_source_beat_ids = sorted(set(map_ids) - covered_source_beat_ids)
+    if not facts or missing_source_beat_ids:
         issues.append(
             _issue(
-                str(getattr(planning_error, "code", "storyboard_schema_invalid")),
+                "quality.fact_ledger_incomplete",
                 0,
-                str(getattr(planning_error, "message", "分镜规划需要修订")),
+                "事实账本必须覆盖完整故事地图",
+                {"missing_source_beat_ids": missing_source_beat_ids},
             )
         )
-
-    # v3 contracts must remain traceable and independently reviewable.
-    if getattr(plan, "story_quality_contract_version", "legacy") == "fairy_tale_v3":
-        facts = list(getattr(plan, "story_fact_ledger", []) or [])
-        bridges = list(getattr(plan, "narrative_bridges", []) or [])
-        scenes = list(getattr(plan, "scene_beats", []) or [])
-        fact_ids = {str(getattr(fact, "fact_id", "")) for fact in facts}
-        # Story-map nodes identify source beats; facts have their own stable IDs.
-        # A beat may legitimately expand into multiple facts, so coverage is
-        # checked through source_beat_id rather than comparing the two ID spaces.
-        covered_source_beat_ids = {
-            str(getattr(fact, "source_beat_id", "") or getattr(fact, "fact_id", "")) for fact in facts
-        }
-        missing_source_beat_ids = sorted(set(map_ids) - covered_source_beat_ids)
-        if not facts or missing_source_beat_ids:
+    for bridge in list(getattr(plan, "narrative_bridges", []) or []):
+        if not set(getattr(bridge, "source_fact_ids", []) or {}).issubset(fact_ids):
+            issues.append(_issue("quality.bridge_untraceable", 0, "叙事扩写桥接缺少有效事实来源"))
+    for scene in list(getattr(plan, "scene_beats", []) or []):
+        if not set(getattr(scene, "source_fact_ids", []) or {}).issubset(fact_ids):
             issues.append(
                 _issue(
-                    "quality.fact_ledger_incomplete",
+                    "quality.scene_untraceable",
                     0,
-                    "事实账本必须覆盖完整故事地图",
-                    {"missing_source_beat_ids": missing_source_beat_ids},
+                    "场景节点缺少有效事实来源",
+                    {"beat_id": getattr(scene, "beat_id", "")},
                 )
             )
-        for bridge in bridges:
-            if not set(getattr(bridge, "source_fact_ids", []) or {}).issubset(fact_ids):
-                issues.append(_issue("quality.bridge_untraceable", 0, "叙事扩写桥接缺少有效事实来源"))
-        for scene in scenes:
-            if not set(getattr(scene, "source_fact_ids", []) or {}).issubset(fact_ids):
-                issues.append(
-                    _issue(
-                        "quality.scene_untraceable",
-                        0,
-                        "场景节点缺少有效事实来源",
-                        {"beat_id": getattr(scene, "beat_id", "")},
-                    )
-                )
-        # Independent review is a separate gate.  Do not read the persisted
-        # review result here: review_plan() must be able to re-check an older
-        # draft whose previous review was blocked or incomplete.
+    # Independent review is a separate gate.  Do not read the persisted
+    # review result here: review_plan() must be able to re-check an older
+    # draft whose previous review was blocked or incomplete.
+    return issues
 
-    # source node coverage + order
+
+def _required_source_beat_ids(plan: Any) -> list[str]:
+    """Required beats come from the catalog source when known, else from the plan's own source beats."""
+    source_beats: list[Any] = list(getattr(plan, "source_beats", []) or [])
+    fallback = [getattr(b, "beat_id", "") for b in source_beats if getattr(b, "required", True)]
     source_id = getattr(plan, "source_id", "") or ""
-    required_beat_ids: list[str] = []
-    if source_id:
-        try:
-            required_beat_ids = [b.beat_id for b in get_fairy_tale_source(source_id).source_beats if b.required]
-        except ValueError:
-            required_beat_ids = [getattr(b, "beat_id", "") for b in source_beats if getattr(b, "required", True)]
-    else:
-        required_beat_ids = [getattr(b, "beat_id", "") for b in source_beats if getattr(b, "required", True)]
+    if not source_id:
+        return fallback
+    try:
+        return [b.beat_id for b in get_fairy_tale_source(source_id).source_beats if b.required]
+    except ValueError:
+        return fallback
 
-    missing_beat_ids: list[str] = []
-    for beat_id in required_beat_ids:
-        if beat_id not in map_ids:
-            missing_beat_ids.append(beat_id)
-            issues.append(
-                _issue("coverage.missing_source_beat", 0, f"缺失来源必选节点: {beat_id}", {"beat_id": beat_id})
-            )
 
+def _source_coverage_issues(required_beat_ids: list[str], map_ids: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    issues: list[dict[str, Any]] = []
+    missing_beat_ids = [beat_id for beat_id in required_beat_ids if beat_id not in map_ids]
+    for beat_id in missing_beat_ids:
+        issues.append(_issue("coverage.missing_source_beat", 0, f"缺失来源必选节点: {beat_id}", {"beat_id": beat_id}))
     # order check against source order
     if required_beat_ids and map_ids:
         seen = [b for b in map_ids if b in required_beat_ids]
@@ -741,187 +777,198 @@ def evaluate_adaptation_quality(plan: Any) -> dict[str, Any]:
                     {"expected": expected_order, "actual": seen},
                 )
             )
+    return issues, missing_beat_ids
 
-    episodes: list[Any] = list(getattr(plan, "episodes", []) or [])
+
+def _episode_plan_issues(plan: Any, episodes: list[Any], map_ids: list[str]) -> list[dict[str, Any]]:
     narrative_beats: list[Any] = list(getattr(plan, "narrative_beats", []) or [])
-    # A pure adaptation draft (no episodes yet) is not blocked for missing episodes;
-    # episode-level gates only apply once episodes exist (i.e. after episode-plan).
-    if not episodes and getattr(plan, "source_beats", None):
-        pass
-    elif not episodes:
-        issues.append(_issue("episodes.empty", 0, "改编没有剧集"))
-    else:
-        # episode continuity: adjacent episodes must cover consecutive source beats.
-        positions = {beat_id: index for index, beat_id in enumerate(map_ids)}
-        for prev, nxt in zip(episodes, episodes[1:], strict=False):
-            prev_end = getattr(prev, "end_story_beat_id", "")
-            nxt_start = getattr(nxt, "start_story_beat_id", "")
+    issues = _episode_boundary_issues(episodes, map_ids)
+    issues += _final_episode_issues(episodes)
+    is_v3 = getattr(plan, "story_quality_contract_version", "legacy") == "fairy_tale_v3"
+    for ep in episodes:
+        for frame in getattr(ep, "frames", []) or []:
+            issues += _frame_issues(ep, frame, has_narrative_beats=bool(narrative_beats), is_v3=is_v3)
+    issues += _validate_storyboard_progression(episodes)
+    issues += _character_contract_issues(plan, episodes, map_ids)
+    if narrative_beats:
+        issues += _narrative_trace_issues(episodes, narrative_beats, map_ids)
+    issues += _lifecycle_reappearance_issues(plan, episodes, map_ids)
+    return issues
+
+
+def _episode_boundary_issues(episodes: list[Any], map_ids: list[str]) -> list[dict[str, Any]]:
+    """Adjacent episodes must cover consecutive source beats."""
+    issues: list[dict[str, Any]] = []
+    positions = {beat_id: index for index, beat_id in enumerate(map_ids)}
+    for prev, nxt in zip(episodes, episodes[1:], strict=False):
+        prev_end = getattr(prev, "end_story_beat_id", "")
+        nxt_start = getattr(nxt, "start_story_beat_id", "")
+        if prev_end not in positions or nxt_start not in positions or positions[nxt_start] != positions[prev_end] + 1:
+            issues.append(
+                _issue(
+                    "episodes.split_mid_beat",
+                    getattr(prev, "episode_no", 0),
+                    "剧集边界存在重叠、缺口或在剧情节点内部截断",
+                    {"episode_no": getattr(prev, "episode_no", 0)},
+                )
+            )
+    return issues
+
+
+def _final_episode_issues(episodes: list[Any]) -> list[dict[str, Any]]:
+    finals = [ep for ep in episodes if getattr(ep, "is_final_episode", False)]
+    if len(finals) != 1:
+        return [_issue("episodes.final_resolution_missing", 0, "必须有且仅有一个 final_resolution 最终集")]
+    if finals[0].ending_type is not FairyTaleEndingType.FINAL_RESOLUTION:
+        return [
+            _issue(
+                "episodes.final_resolution_wrong_type",
+                finals[0].episode_no,
+                "最终集 ending_type 不是 final_resolution",
+                {"episode_no": finals[0].episode_no},
+            )
+        ]
+    return []
+
+
+def _frame_issues(ep: Any, frame: Any, *, has_narrative_beats: bool, is_v3: bool) -> list[dict[str, Any]]:
+    """Per-frame production readiness: visual action, speech, subtitles, prompt, age, traces, causality."""
+    loc = {
+        "episode_no": getattr(ep, "episode_no", 0),
+        "frame_no": getattr(frame, "frame_no", 0),
+        "beat_id": getattr(frame, "story_beat_id", ""),
+    }
+
+    def text(name: str) -> str:
+        return str(getattr(frame, name, "") or "").strip()
+
+    prompt = getattr(frame, "image_prompt", None)
+    qc = getattr(frame, "quality_checks", {}) or {}
+    causal_link = getattr(frame, "causal_link", {}) or {}
+    has_explicit_chain = bool(causal_link.get("cause")) and bool(causal_link.get("effect"))
+    has_explained_state_chain = (
+        bool(causal_link.get("explanation"))
+        and bool(getattr(frame, "previous_state", {}) or {})
+        and bool(getattr(frame, "next_state", {}) or {})
+    )
+    checks = [
+        (not text("visual_action"), "frame.empty_visual_action", "分镜缺少可视动作"),
+        (
+            not text("narration") and not list(getattr(frame, "dialogue_segments", []) or []),
+            "frame.empty_speech",
+            "分镜缺少旁白或对白",
+        ),
+        (not text("subtitle_text"), "frame.empty_subtitle", "分镜缺少字幕"),
+        (not text("camera_direction"), "frame.empty_camera", "分镜缺少镜头描述"),
+        (
+            not prompt or not str(getattr(prompt, "prompt", "") or "").strip(),
+            "frame.empty_image_prompt",
+            "分镜缺少图片 Prompt",
+        ),
+        (isinstance(qc, dict) and qc.get("age_appropriate") is False, "frame.age_inappropriate", "分镜不符合适龄规则"),
+        (
+            has_narrative_beats and not text("narrative_beat_id"),
+            "frame.missing_narrative_trace",
+            "分镜缺少剧情链路标识",
+        ),
+        (
+            has_narrative_beats and not list(getattr(frame, "source_beat_ids", []) or []),
+            "frame.missing_source_trace",
+            "分镜缺少来源节点追溯",
+        ),
+        (
+            is_v3 and not list(getattr(frame, "source_fact_ids", []) or []),
+            "frame.missing_fact_trace",
+            "v3 分镜缺少事实账本追溯",
+        ),
+        (
+            not has_explicit_chain and not has_explained_state_chain,
+            "frame.missing_causal_chain",
+            "分镜必须明确前因与结果",
+        ),
+    ]
+    return [_issue(code, 0, message, loc) for failed, code, message in checks if failed]
+
+
+def _character_contract_issues(plan: Any, episodes: list[Any], map_ids: list[str]) -> list[dict[str, Any]]:
+    approved_scene_beats = _approved_scene_beats_for_narrative(plan)
+    character_ids = approved_canonical_character_ids(
+        characters=list(getattr(plan, "characters", []) or []),
+        character_bible=list(getattr(plan, "character_bible", []) or []),
+        scene_beats=approved_scene_beats,
+    )
+    contract_result = validate_storyboard_character_contract(
+        [frame for episode in episodes for frame in getattr(episode, "frames", []) or []],
+        canonical_character_ids=character_ids,
+        approved_scene_beats=approved_scene_beats,
+        character_lifecycle_ledger=list(getattr(plan, "character_lifecycle_ledger", []) or []),
+        story_beat_order=map_ids,
+    )
+    return [
+        _issue(issue.code, 0, issue.message, {"frame_no": issue.frame_no, **issue.details})
+        for issue in contract_result.issues
+    ]
+
+
+def _narrative_trace_issues(
+    episodes: list[Any], narrative_beats: list[Any], map_ids: list[str]
+) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    covered_scene_ids = {
+        str(getattr(frame, "narrative_beat_id", "") or "")
+        for episode in episodes
+        for frame in getattr(episode, "frames", []) or []
+    }
+    for scene in narrative_beats:
+        source_ids = list(getattr(scene, "source_beat_ids", []) or [])
+        if source_ids and not any(source_id in map_ids for source_id in source_ids):
+            issues.append(
+                _issue(
+                    "narrative.invalid_source_trace",
+                    0,
+                    "剧情单元引用了不存在的来源节点",
+                    {"beat_id": source_ids[0]},
+                )
+            )
+    if not covered_scene_ids:
+        issues.append(_issue("narrative.empty_frame_trace", 0, "分镜没有关联任何剧情单元"))
+    return issues
+
+
+def _lifecycle_value(entry: Any, name: str, default: Any = "") -> Any:
+    return entry.get(name, default) if isinstance(entry, dict) else getattr(entry, name, default)
+
+
+def _lifecycle_reappearance_issues(plan: Any, episodes: list[Any], map_ids: list[str]) -> list[dict[str, Any]]:
+    """A character that is absent, dead or transformed must not reappear in a later beat."""
+    issues: list[dict[str, Any]] = []
+    beat_positions = {beat_id: index for index, beat_id in enumerate(map_ids)}
+    frames = [frame for ep in episodes for frame in getattr(ep, "frames", []) or []]
+    for entry in list(getattr(plan, "character_lifecycle_ledger", []) or []):
+        state = str(_lifecycle_value(entry, "lifecycle_state", "unknown") or "unknown").lower()
+        if state not in {"absent", "dead", "transformed"}:
+            continue
+        character_id = str(_lifecycle_value(entry, "character_id", ""))
+        after_position = beat_positions.get(str(_lifecycle_value(entry, "beat_id", "")), -1)
+        allowed = set(_lifecycle_value(entry, "allowed_next_appearances", []) or [])
+        for frame in frames:
+            frame_beat_id = getattr(frame, "story_beat_id", "")
+            shown = {
+                str(item.get("character_id", ""))
+                for item in (getattr(frame, "characters_on_screen", []) or [])
+                if isinstance(item, dict)
+            }
             if (
-                prev_end not in positions
-                or nxt_start not in positions
-                or positions[nxt_start] != positions[prev_end] + 1
+                character_id in shown
+                and beat_positions.get(frame_beat_id, -1) > after_position
+                and frame_beat_id not in allowed
             ):
                 issues.append(
                     _issue(
-                        "episodes.split_mid_beat",
-                        getattr(prev, "episode_no", 0),
-                        "剧集边界存在重叠、缺口或在剧情节点内部截断",
-                        {"episode_no": getattr(prev, "episode_no", 0)},
+                        "character.lifecycle_reappearance",
+                        0,
+                        "角色在离场/终结后再次出现",
+                        {"beat_id": frame_beat_id, "frame_no": getattr(frame, "frame_no", 0)},
                     )
                 )
-        # final resolution check
-        finals = [ep for ep in episodes if getattr(ep, "is_final_episode", False)]
-        if len(finals) != 1:
-            issues.append(_issue("episodes.final_resolution_missing", 0, "必须有且仅有一个 final_resolution 最终集"))
-        elif finals[0].ending_type is not FairyTaleEndingType.FINAL_RESOLUTION:
-            issues.append(
-                _issue(
-                    "episodes.final_resolution_wrong_type",
-                    finals[0].episode_no,
-                    "最终集 ending_type 不是 final_resolution",
-                    {"episode_no": finals[0].episode_no},
-                )
-            )
-
-        # frame visual action + age appropriateness
-        for ep in episodes:
-            for frame in getattr(ep, "frames", []) or []:
-                loc = {
-                    "episode_no": getattr(ep, "episode_no", 0),
-                    "frame_no": getattr(frame, "frame_no", 0),
-                    "beat_id": getattr(frame, "story_beat_id", ""),
-                }
-                if not str(getattr(frame, "visual_action", "") or "").strip():
-                    issues.append(_issue("frame.empty_visual_action", 0, "分镜缺少可视动作", loc))
-                narration = str(getattr(frame, "narration", "") or "").strip()
-                dialogue = list(getattr(frame, "dialogue_segments", []) or [])
-                if not narration and not dialogue:
-                    issues.append(_issue("frame.empty_speech", 0, "分镜缺少旁白或对白", loc))
-                if not str(getattr(frame, "subtitle_text", "") or "").strip():
-                    issues.append(_issue("frame.empty_subtitle", 0, "分镜缺少字幕", loc))
-                if not str(getattr(frame, "camera_direction", "") or "").strip():
-                    issues.append(_issue("frame.empty_camera", 0, "分镜缺少镜头描述", loc))
-                prompt = getattr(frame, "image_prompt", None)
-                if not prompt or not str(getattr(prompt, "prompt", "") or "").strip():
-                    issues.append(_issue("frame.empty_image_prompt", 0, "分镜缺少图片 Prompt", loc))
-                qc = getattr(frame, "quality_checks", {}) or {}
-                if isinstance(qc, dict) and qc.get("age_appropriate") is False:
-                    issues.append(_issue("frame.age_inappropriate", 0, "分镜不符合适龄规则", loc))
-                if narrative_beats and not str(getattr(frame, "narrative_beat_id", "") or "").strip():
-                    issues.append(_issue("frame.missing_narrative_trace", 0, "分镜缺少剧情链路标识", loc))
-                if narrative_beats and not list(getattr(frame, "source_beat_ids", []) or []):
-                    issues.append(_issue("frame.missing_source_trace", 0, "分镜缺少来源节点追溯", loc))
-                if getattr(plan, "story_quality_contract_version", "legacy") == "fairy_tale_v3" and not list(
-                    getattr(frame, "source_fact_ids", []) or []
-                ):
-                    issues.append(_issue("frame.missing_fact_trace", 0, "v3 分镜缺少事实账本追溯", loc))
-                causal_link = getattr(frame, "causal_link", {}) or {}
-                has_explicit_chain = bool(causal_link.get("cause")) and bool(causal_link.get("effect"))
-                has_explained_state_chain = (
-                    bool(causal_link.get("explanation"))
-                    and bool(getattr(frame, "previous_state", {}) or {})
-                    and bool(getattr(frame, "next_state", {}) or {})
-                )
-                if not has_explicit_chain and not has_explained_state_chain:
-                    issues.append(_issue("frame.missing_causal_chain", 0, "分镜必须明确前因与结果", loc))
-
-        issues.extend(_validate_storyboard_progression(episodes))
-
-        approved_scene_beats = _approved_scene_beats_for_narrative(plan)
-        character_ids = approved_canonical_character_ids(
-            characters=list(getattr(plan, "characters", []) or []),
-            character_bible=list(getattr(plan, "character_bible", []) or []),
-            scene_beats=approved_scene_beats,
-        )
-        contract_result = validate_storyboard_character_contract(
-            [frame for episode in episodes for frame in getattr(episode, "frames", []) or []],
-            canonical_character_ids=character_ids,
-            approved_scene_beats=approved_scene_beats,
-            character_lifecycle_ledger=list(getattr(plan, "character_lifecycle_ledger", []) or []),
-            story_beat_order=map_ids,
-        )
-        for issue in contract_result.issues:
-            issues.append(
-                _issue(
-                    issue.code,
-                    0,
-                    issue.message,
-                    {"frame_no": issue.frame_no, **issue.details},
-                )
-            )
-
-        if narrative_beats:
-            covered_scene_ids = {
-                str(getattr(frame, "narrative_beat_id", "") or "")
-                for episode in episodes
-                for frame in getattr(episode, "frames", []) or []
-            }
-            for scene in narrative_beats:
-                source_ids = list(getattr(scene, "source_beat_ids", []) or [])
-                if source_ids and not any(source_id in map_ids for source_id in source_ids):
-                    issues.append(
-                        _issue(
-                            "narrative.invalid_source_trace",
-                            0,
-                            "剧情单元引用了不存在的来源节点",
-                            {"beat_id": source_ids[0]},
-                        )
-                    )
-            if not covered_scene_ids:
-                issues.append(_issue("narrative.empty_frame_trace", 0, "分镜没有关联任何剧情单元"))
-
-        lifecycle = list(getattr(plan, "character_lifecycle_ledger", []) or [])
-        beat_positions = {beat_id: index for index, beat_id in enumerate(map_ids)}
-        frame_rows = [
-            (getattr(ep, "episode_no", 0), getattr(frame, "frame_no", 0), getattr(frame, "story_beat_id", ""), frame)
-            for ep in episodes
-            for frame in getattr(ep, "frames", []) or []
-        ]
-        for entry in lifecycle:
-
-            def value(name: str, default: Any = "", entry: Any = entry) -> Any:
-                return entry.get(name, default) if isinstance(entry, dict) else getattr(entry, name, default)
-
-            state = str(value("lifecycle_state", "unknown") or "unknown").lower()
-            if state not in {"absent", "dead", "transformed"}:
-                continue
-            character_id = str(value("character_id", ""))
-            after_position = beat_positions.get(str(value("beat_id", "")), -1)
-            allowed = set(value("allowed_next_appearances", []) or [])
-            for _, _, frame_beat_id, frame in frame_rows:
-                shown = {
-                    str(item.get("character_id", ""))
-                    for item in (getattr(frame, "characters_on_screen", []) or [])
-                    if isinstance(item, dict)
-                }
-                if (
-                    character_id in shown
-                    and beat_positions.get(frame_beat_id, -1) > after_position
-                    and frame_beat_id not in allowed
-                ):
-                    issues.append(
-                        _issue(
-                            "character.lifecycle_reappearance",
-                            0,
-                            "角色在离场/终结后再次出现",
-                            {"beat_id": frame_beat_id, "frame_no": getattr(frame, "frame_no", 0)},
-                        )
-                    )
-
-    coverage = {
-        "required_count": len(required_beat_ids),
-        "covered_count": len(required_beat_ids) - len(missing_beat_ids),
-        "missing_beat_ids": missing_beat_ids,
-        "ordered": not any(issue["code"] == "coverage.beat_order_violation" for issue in issues),
-        "complete": not missing_beat_ids
-        and not any(issue["code"] == "coverage.beat_order_violation" for issue in issues),
-    }
-    issues.sort(
-        key=lambda issue: (
-            int(issue.get("episode_no", 0) or 0),
-            int(issue.get("frame_no", 0) or 0),
-            str(issue.get("code", "")),
-            json.dumps(issue.get("details", {}), ensure_ascii=True, sort_keys=True),
-        )
-    )
-    return {"blocked": bool(issues), "issues": issues, "source_beat_coverage": coverage}
+    return issues

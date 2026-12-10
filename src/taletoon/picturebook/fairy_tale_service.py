@@ -7,6 +7,7 @@ LLM 调用通过可注入 ``chat_json_fn`` 完成；无 provider 或调用失败
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 import json
 import re
 import time
@@ -886,6 +887,28 @@ def _estimate_tokens(value: Any) -> int:
     return max(1, (len(serialized) + 3) // 4)
 
 
+@dataclass(frozen=True)
+class _EpisodeTrace:
+    """Approved facts, bridges and scenes an episode's storyboard may reference."""
+
+    canonical_character_ids: dict[str, str]
+    fact_ids: set[str]
+    fact_ids_by_alias: dict[str, set[str]]
+    bridge_ids: set[str]
+    scene_beats: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class _BatchContract:
+    """What one storyboard batch must cover."""
+
+    beat_ids: set[str]
+    scene_beats: list[dict[str, Any]]
+    minimum_frames: int
+    narrative_beat_ids: list[str]
+    narrative_to_story_beat_id: dict[str, str]
+
+
 def _hydrate_storyboards(
     episodes: list[StoryEpisodeDraft],
     beats: list[StoryMapNode],
@@ -894,440 +917,18 @@ def _hydrate_storyboards(
     *,
     telemetry_callback: StoryboardTelemetryCallback | None = None,
 ) -> list[StoryEpisodeDraft]:
+    """Generate, repair and validate the storyboard frames of every episode."""
     by_id = {beat.beat_id: index for index, beat in enumerate(beats)}
-    beat_id_by_order = {int(beat.order or index + 1): beat.beat_id for index, beat in enumerate(beats)}
-    normalized_fact_ledger = [
-        fact.model_copy(update={"source_beat_id": beat_id_by_order[fact.order]})
-        if not str(fact.source_beat_id or "").strip() and fact.order in beat_id_by_order
-        else fact
-        for fact in draft.story_fact_ledger
-    ]
-    if normalized_fact_ledger != list(draft.story_fact_ledger):
-        draft = draft.model_copy(update={"story_fact_ledger": normalized_fact_ledger})
+    draft = _with_normalized_fact_ledger(draft, beats)
     hydrated: list[StoryEpisodeDraft] = []
     for episode in episodes:
         start, end = by_id.get(episode.start_story_beat_id, 0), by_id.get(episode.end_story_beat_id, len(beats) - 1)
         scoped = beats[min(start, end) : max(start, end) + 1]
-        canonical_character_ids = approved_canonical_character_ids(
-            characters=list(draft.characters),
-            character_bible=list(draft.character_bible),
-            scene_beats=list(draft.scene_beats),
-        )
-        scoped_beat_ids = {beat.beat_id for beat in scoped}
-        scoped_fact_ids = {
-            fact.fact_id
-            for fact in draft.story_fact_ledger
-            if fact.fact_id in scoped_beat_ids or fact.source_beat_id in scoped_beat_ids
-        }
-        canonical_fact_ids_by_alias: dict[str, set[str]] = {}
-        for fact in draft.story_fact_ledger:
-            fact_id = str(fact.fact_id or "").strip()
-            source_beat_id = str(fact.source_beat_id or "").strip()
-            if not fact_id:
-                continue
-            canonical_fact_ids_by_alias.setdefault(fact_id, set()).add(fact_id)
-            if source_beat_id:
-                canonical_fact_ids_by_alias.setdefault(source_beat_id, set()).add(fact_id)
-
-        def canonical_bridge_fact_ids(
-            bridge: Any, aliases: dict[str, set[str]] = canonical_fact_ids_by_alias
-        ) -> set[str]:
-            return {
-                canonical_fact_id
-                for raw_fact_id in bridge.source_fact_ids
-                for canonical_fact_id in aliases.get(str(raw_fact_id).strip(), set())
-            }
-
-        scoped_bridge_ids = {
-            bridge.bridge_id
-            for bridge in draft.narrative_bridges
-            if canonical_bridge_fact_ids(bridge) & scoped_fact_ids
-        }
-        approved_scene_beats = [
-            scene.model_dump() for scene in draft.scene_beats if set(scene.source_fact_ids) & scoped_fact_ids
-        ]
-        frames: list[StoryboardFrameDraft] = []
-        previous_batch_state: dict[str, Any] | None = None
-        batches = _storyboard_beat_batches(scoped)
-        for batch_no, batch_beats in enumerate(batches, start=1):
-            batch_beat_ids = {beat.beat_id for beat in batch_beats}
-            batch_fact_ids = {
-                fact.fact_id
-                for fact in draft.story_fact_ledger
-                if fact.fact_id in batch_beat_ids or fact.source_beat_id in batch_beat_ids
-            }
-            batch_scene_beats = [
-                scene.model_dump() for scene in draft.scene_beats if set(scene.source_fact_ids) & batch_fact_ids
-            ]
-            batch_minimum = sum(
-                scene.minimum_frame_count
-                for scene in draft.narrative_beats
-                if set(scene.source_beat_ids) & batch_beat_ids
-            )
-            batch_narrative_beat_ids = [
-                scene.narrative_beat_id
-                for scene in draft.narrative_beats
-                if set(scene.source_beat_ids) & batch_beat_ids
-            ]
-            narrative_to_story_beat_id = {
-                scene.narrative_beat_id: scene.source_beat_ids[0]
-                for scene in draft.narrative_beats
-                if scene.source_beat_ids and scene.narrative_beat_id in batch_narrative_beat_ids
-            }
-            repair_context: dict[str, Any] | None = None
-            batch_frames: list[StoryboardFrameDraft] = []
-            accepted_frames_by_narrative_id: dict[str, StoryboardFrameDraft] = {}
-            for attempt in range(1, 4):
-                storyboard_payload = {
-                    "episode": episode.model_dump(exclude={"frames"}),
-                    "batch": {
-                        "batch_no": batch_no,
-                        "batch_count": len(batches),
-                        "start_story_beat_id": batch_beats[0].beat_id,
-                        "end_story_beat_id": batch_beats[-1].beat_id,
-                    },
-                    "beats": [beat.model_dump() for beat in batch_beats],
-                    "approved_character_ids": sorted(set(canonical_character_ids.values())),
-                    "approved_character_aliases": canonical_character_ids,
-                    "approved_scene_beats": batch_scene_beats,
-                    "character_lifecycle_ledger": [entry.model_dump() for entry in draft.character_lifecycle_ledger],
-                    "storyboard_contract": {
-                        "minimum_frame_count": batch_minimum,
-                        "required_narrative_beat_ids": batch_narrative_beat_ids,
-                        "allowed_story_beat_ids": sorted(batch_beat_ids),
-                        "narrative_to_story_beat_id": narrative_to_story_beat_id,
-                        "allow_multiple_episodes": (draft.episode_strategy or "").strip().lower() == "serial",
-                    },
-                }
-                if previous_batch_state is not None:
-                    storyboard_payload["previous_batch_state"] = previous_batch_state
-                if repair_context is not None:
-                    storyboard_payload["repair_request"] = repair_context
-                messages = build_storyboard_prompt(storyboard_payload, age_range=draft.age_range)
-                telemetry = {
-                    "request_kind": "storyboard_batch",
-                    "episode_no": episode.episode_no,
-                    "batch_no": batch_no,
-                    "batch_count": len(batches),
-                    "attempt": attempt,
-                    "source_beat_count": len(batch_beats),
-                    "source_beat_ids": [beat.beat_id for beat in batch_beats],
-                    "input_token_estimate": _estimate_tokens(messages),
-                    "model": Settings().llm_model,
-                }
-                started_at = time.perf_counter()
-                try:
-                    raw = chat(messages)
-                except Exception as exc:
-                    if telemetry_callback is not None:
-                        telemetry_callback(
-                            {
-                                **telemetry,
-                                "outcome": "failed",
-                                "output_token_estimate": 0,
-                                "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
-                                "error_type": type(exc).__name__,
-                            }
-                        )
-                    raise _StoryboardPlanningFailure(
-                        "storyboard_llm_failed",
-                        f"第 {episode.episode_no} 集第 {batch_no}/{len(batches)} 批分镜模型调用失败: {exc}",
-                    ) from exc
-                try:
-                    batch_frames = _storyboard_frames_from_llm(raw, episode_no=episode.episode_no)
-                except _StoryboardPlanningFailure as exc:
-                    if telemetry_callback is not None:
-                        telemetry_callback(
-                            {
-                                **telemetry,
-                                "outcome": "failed",
-                                "output_token_estimate": _estimate_tokens(raw),
-                                "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
-                                "error_code": exc.code,
-                            }
-                        )
-                    if attempt == 3:
-                        raise
-                    repair_context = {
-                        "attempt": attempt,
-                        "error_code": exc.code,
-                        "error_message": str(exc),
-                        "instruction": "上一轮没有返回可用的 frames JSON。必须只返回符合 schema 的 frames 对象，逐字使用输入的事实、桥接和角色 ID。",
-                    }
-                    continue
-                raw_frame_count = len(batch_frames)
-                returned_story_beat_ids = sorted({frame.story_beat_id for frame in batch_frames})
-                batch_frames = _normalize_storyboard_story_beat_ids(
-                    batch_frames,
-                    batch_beat_ids=batch_beat_ids,
-                    narrative_to_story_beat_id=narrative_to_story_beat_id,
-                )
-                batch_frames = [frame for frame in batch_frames if frame.story_beat_id in batch_beat_ids]
-                invalid_narrative_beat_ids = sorted(
-                    {frame.narrative_beat_id for frame in batch_frames} - set(batch_narrative_beat_ids)
-                )
-                if invalid_narrative_beat_ids:
-                    raise _StoryboardPlanningFailure(
-                        "character_contract_invalid",
-                        f"第 {episode.episode_no} 集第 {batch_no} 批分镜引用了未审核的叙事单元: {', '.join(invalid_narrative_beat_ids)}",
-                    )
-                filtered_frame_count = len(batch_frames)
-                if telemetry_callback is not None:
-                    telemetry_callback(
-                        {
-                            **telemetry,
-                            "outcome": "succeeded",
-                            "output_token_estimate": _estimate_tokens(raw),
-                            "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
-                            "raw_frame_count": raw_frame_count,
-                            "filtered_frame_count": filtered_frame_count,
-                            "returned_story_beat_ids": returned_story_beat_ids,
-                        }
-                    )
-                for frame in batch_frames:
-                    accepted_frames_by_narrative_id[frame.narrative_beat_id] = frame
-                batch_frames = [
-                    accepted_frames_by_narrative_id[beat_id]
-                    for beat_id in batch_narrative_beat_ids
-                    if beat_id in accepted_frames_by_narrative_id
-                ]
-                actual_narrative_beat_ids = {frame.narrative_beat_id for frame in batch_frames}
-                missing_narrative_beat_ids = [
-                    beat_id for beat_id in batch_narrative_beat_ids if beat_id not in actual_narrative_beat_ids
-                ]
-                if len(batch_frames) >= batch_minimum and not missing_narrative_beat_ids:
-                    break
-                if attempt == 3:
-                    missing = ", ".join(missing_narrative_beat_ids) or "无（仅数量不足）"
-                    raise _StoryboardPlanningFailure(
-                        "storyboard_density_insufficient",
-                        f"第 {episode.episode_no} 集第 {batch_no} 批分镜密度不足：要求至少 {batch_minimum} 个，"
-                        f"实际有效 {len(batch_frames)} 个；缺失叙事单元：{missing}。已尝试定向补生成 2 次。",
-                    )
-                repair_context = {
-                    "attempt": attempt,
-                    "required_minimum_frame_count": batch_minimum,
-                    "actual_frame_count": len(batch_frames),
-                    "missing_narrative_beat_ids": missing_narrative_beat_ids,
-                    "instruction": "只补充缺失叙事单元，保留已有剧情顺序，不要复制已有分镜或拆成多集。",
-                }
-            if previous_batch_state is not None and batch_frames:
-                batch_frames[0] = batch_frames[0].model_copy(update={"previous_state": previous_batch_state})
-            batch_frames = [
-                frame.model_copy(update={"frame_no": len(frames) + index})
-                for index, frame in enumerate(batch_frames, start=1)
-            ]
-            frames.extend(batch_frames)
-            previous_batch_state = dict(batch_frames[-1].next_state or {}) if batch_frames else previous_batch_state
-        approved_fact_ids = scoped_fact_ids
-        approved_bridge_ids = scoped_bridge_ids
-        approved_bridges_by_id = {
-            bridge.bridge_id: canonical_bridge_fact_ids(bridge)
-            for bridge in draft.narrative_bridges
-            if bridge.bridge_id in approved_bridge_ids
-        }
-        bridge_ids_by_fact: dict[str, list[str]] = {}
-        for bridge_id, fact_ids in approved_bridges_by_id.items():
-            for fact_id in fact_ids:
-                bridge_ids_by_fact.setdefault(fact_id, []).append(bridge_id)
-        # Some providers copy the source-story beat ID into
-        # narrative_bridge_ids. Keep that compatibility repair explicit: the
-        # persisted contract still stores the approved fact and bridge IDs.
-        for fact in draft.story_fact_ledger:
-            source_beat_id = str(fact.source_beat_id or "").strip()
-            fact_id = str(fact.fact_id or "").strip()
-            if not source_beat_id or not fact_id:
-                continue
-            for bridge_id in bridge_ids_by_fact.get(fact_id, []):
-                if bridge_id not in bridge_ids_by_fact.setdefault(source_beat_id, []):
-                    bridge_ids_by_fact[source_beat_id].append(bridge_id)
-        # A storyboard model may use the finer-grained narrative beat ID in
-        # the bridge field. Resolve it through the same approved fact ledger.
-        for narrative_beat in draft.narrative_beats:
-            narrative_beat_id = str(narrative_beat.narrative_beat_id or "").strip()
-            if not narrative_beat_id:
-                continue
-            narrative_bridge_alias = narrative_beat_id.replace("nb_", "bridge_", 1)
-            for source_beat_id in narrative_beat.source_beat_ids:
-                for bridge_id in bridge_ids_by_fact.get(str(source_beat_id).strip(), []):
-                    if bridge_id not in bridge_ids_by_fact.setdefault(narrative_beat_id, []):
-                        bridge_ids_by_fact[narrative_beat_id].append(bridge_id)
-                    if bridge_id not in bridge_ids_by_fact.setdefault(narrative_bridge_alias, []):
-                        bridge_ids_by_fact[narrative_bridge_alias].append(bridge_id)
-
-        scene_by_id = {
-            str(scene.get("beat_id", "")): scene for scene in approved_scene_beats if str(scene.get("beat_id", ""))
-        }
-        # Persisted v3 adaptations use source beat IDs for scene ledger keys,
-        # while storyboard frames use the finer-grained narrative beat IDs.
-        # Join through NarrativeBeat.source_beat_ids instead of assuming both
-        # identifiers are interchangeable.
-        scene_by_narrative_id = dict(scene_by_id)
-        validation_scene_beats = list(approved_scene_beats)
-        for narrative_beat in draft.narrative_beats:
-            source_scene = next(
-                (
-                    scene_by_id[source_beat_id]
-                    for source_beat_id in narrative_beat.source_beat_ids
-                    if source_beat_id in scene_by_id
-                ),
-                None,
-            )
-            if source_scene is not None:
-                scene_by_narrative_id[narrative_beat.narrative_beat_id] = source_scene
-                validation_scene_beats.append(
-                    {
-                        **source_scene,
-                        "beat_id": narrative_beat.narrative_beat_id,
-                    }
-                )
-        repaired_frames: list[StoryboardFrameDraft] = []
-        for frame in frames:
-            scene = scene_by_narrative_id.get(frame.narrative_beat_id)
-            narrative_fact_aliases = next(
-                (
-                    list(narrative_beat.source_beat_ids)
-                    for narrative_beat in draft.narrative_beats
-                    if narrative_beat.narrative_beat_id == frame.narrative_beat_id
-                ),
-                [],
-            )
-            raw_fact_aliases: list[Any] = []
-            for aliases in (
-                list(frame.source_fact_ids),
-                list((scene or {}).get("source_fact_ids") or []),
-                list(frame.source_beat_ids),
-                ([frame.story_beat_id] if frame.story_beat_id else []),
-                narrative_fact_aliases,
-            ):
-                for alias in aliases:
-                    if alias not in raw_fact_aliases:
-                        raw_fact_aliases.append(alias)
-            effective_fact_ids = [
-                fact_id
-                for raw_fact_id in raw_fact_aliases
-                for fact_id in canonical_fact_ids_by_alias.get(str(raw_fact_id).strip(), set())
-            ]
-            if not effective_fact_ids:
-                effective_fact_ids = [
-                    str(raw_fact_id).strip()
-                    for raw_fact_id in raw_fact_aliases
-                    if str(raw_fact_id).strip() in approved_fact_ids
-                ]
-            inferred_bridge_ids = list(
-                dict.fromkeys(
-                    bridge_id
-                    for fact_id in effective_fact_ids
-                    for bridge_id in bridge_ids_by_fact.get(str(fact_id).strip(), [])
-                )
-            )
-            if scene is None:
-                updates: dict[str, Any] = {}
-                normalized_fact_ids = list(dict.fromkeys(effective_fact_ids))
-                if normalized_fact_ids and list(frame.source_fact_ids) != normalized_fact_ids:
-                    updates["source_fact_ids"] = normalized_fact_ids
-                if inferred_bridge_ids and not frame.narrative_bridge_ids:
-                    updates["narrative_bridge_ids"] = inferred_bridge_ids
-                if updates:
-                    quality_checks = dict(frame.quality_checks or {})
-                    quality_checks["trace_repaired"] = True
-                    updates["quality_checks"] = quality_checks
-                    repaired_frames.append(frame.model_copy(update=updates))
-                else:
-                    repaired_frames.append(frame)
-                continue
-            updates: dict[str, Any] = {}
-            normalized_fact_ids = list(dict.fromkeys(effective_fact_ids))
-            if normalized_fact_ids and list(frame.source_fact_ids) != normalized_fact_ids:
-                updates["source_fact_ids"] = normalized_fact_ids
-            bridge_ids = [str(bridge_id).strip() for bridge_id in frame.narrative_bridge_ids if str(bridge_id).strip()]
-            normalized_bridge_ids: list[str] = []
-            bridge_id_repaired = False
-            for bridge_id in bridge_ids:
-                candidates = bridge_ids_by_fact.get(bridge_id, [])
-                if bridge_id not in approved_bridges_by_id and candidates:
-                    for candidate in candidates:
-                        if candidate not in normalized_bridge_ids:
-                            normalized_bridge_ids.append(candidate)
-                    bridge_id_repaired = True
-                else:
-                    normalized_bridge_ids.append(bridge_id)
-            if bridge_id_repaired:
-                updates["narrative_bridge_ids"] = normalized_bridge_ids
-            elif not bridge_ids and scene.get("narrative_bridge_ids"):
-                updates["narrative_bridge_ids"] = list(scene["narrative_bridge_ids"])
-            elif not bridge_ids:
-                inferred_bridge_ids = [
-                    bridge_id
-                    for bridge_id in (
-                        inferred_bridge_ids
-                        or [
-                            bridge_id
-                            for fact_id in frame.source_fact_ids
-                            for bridge_id in bridge_ids_by_fact.get(str(fact_id).strip(), [])
-                        ]
-                    )
-                    if bridge_id not in normalized_bridge_ids
-                ]
-                if inferred_bridge_ids:
-                    updates["narrative_bridge_ids"] = inferred_bridge_ids
-            if updates:
-                quality_checks = dict(frame.quality_checks or {})
-                quality_checks["trace_repaired"] = True
-                updates["quality_checks"] = quality_checks
-                repaired_frames.append(frame.model_copy(update=updates))
-            else:
-                repaired_frames.append(frame)
-        frames = repaired_frames
-        for frame in frames:
-            frame_fact_ids = set(frame.source_fact_ids)
-            frame_bridge_ids = set(frame.narrative_bridge_ids)
-            invalid_fact_ids = sorted(frame_fact_ids - approved_fact_ids)
-            invalid_bridge_ids = sorted(frame_bridge_ids - approved_bridge_ids)
-            unrelated_bridge_ids = sorted(
-                bridge_id
-                for bridge_id in frame_bridge_ids & approved_bridge_ids
-                if not (approved_bridges_by_id[bridge_id] & frame_fact_ids)
-            )
-            if (
-                not frame_fact_ids
-                or not frame_bridge_ids
-                or invalid_fact_ids
-                or invalid_bridge_ids
-                or unrelated_bridge_ids
-            ):
-                raise _StoryboardPlanningFailure(
-                    "storyboard_schema_invalid",
-                    f"第 {episode.episode_no} 集分镜引用了未审核的事实或扩写桥接: "
-                    f"事实={invalid_fact_ids or ('空' if not frame_fact_ids else '无')}，"
-                    f"桥接={invalid_bridge_ids or unrelated_bridge_ids or ('空' if not frame_bridge_ids else '无')}",
-                )
-        contract = validate_storyboard_character_contract(
-            frames,
-            canonical_character_ids=canonical_character_ids,
-            approved_scene_beats=validation_scene_beats,
-            character_lifecycle_ledger=draft.character_lifecycle_ledger,
-            story_beat_order=[beat.beat_id for beat in beats],
-            repair_missing_required_scene_actors=True,
-        )
-        if contract.blocked:
-            issue = contract.issues[0]
-            raise _StoryboardPlanningFailure(issue.code, issue.message)
-        names = {character.character_id: character.name for character in draft.characters}
-        frames = [
-            frame.model_copy(
-                update={
-                    **normalized,
-                    "visible_characters": list(normalized["required_character_ids"]),
-                    "forbidden_characters": list(normalized["forbidden_character_ids"]),
-                    "characters_on_screen": [
-                        {"character_id": character_id, "name": names.get(character_id, character_id)}
-                        for character_id in normalized["required_character_ids"]
-                    ],
-                }
-            )
-            for frame, normalized in zip(frames, contract.normalized_frames, strict=True)
-        ]
+        trace = _episode_trace(draft, scoped)
+        frames = _generate_episode_frames(episode, scoped, draft, chat, trace, telemetry_callback)
+        frames = _repair_episode_frame_traces(frames, draft, trace)
+        _assert_frames_reference_approved_trace(frames, draft, trace, episode_no=episode.episode_no)
+        frames = _apply_character_contract(frames, draft, beats, trace)
         hydrated.append(
             episode.model_copy(
                 update={
@@ -1338,6 +939,597 @@ def _hydrate_storyboards(
             )
         )
     return hydrated
+
+
+def _with_normalized_fact_ledger(draft: StoryAdaptationDraft, beats: list[StoryMapNode]) -> StoryAdaptationDraft:
+    """Fill a missing ``source_beat_id`` on ledger facts from the beat with the same order."""
+    beat_id_by_order = {int(beat.order or index + 1): beat.beat_id for index, beat in enumerate(beats)}
+    normalized_fact_ledger = [
+        fact.model_copy(update={"source_beat_id": beat_id_by_order[fact.order]})
+        if not str(fact.source_beat_id or "").strip() and fact.order in beat_id_by_order
+        else fact
+        for fact in draft.story_fact_ledger
+    ]
+    if normalized_fact_ledger != list(draft.story_fact_ledger):
+        draft = draft.model_copy(update={"story_fact_ledger": normalized_fact_ledger})
+    return draft
+
+
+def _fact_ids_for_beats(draft: StoryAdaptationDraft, beat_ids: set[str]) -> set[str]:
+    return {
+        fact.fact_id for fact in draft.story_fact_ledger if fact.fact_id in beat_ids or fact.source_beat_id in beat_ids
+    }
+
+
+def _canonical_bridge_fact_ids(bridge: Any, fact_ids_by_alias: dict[str, set[str]]) -> set[str]:
+    return {
+        canonical_fact_id
+        for raw_fact_id in bridge.source_fact_ids
+        for canonical_fact_id in fact_ids_by_alias.get(str(raw_fact_id).strip(), set())
+    }
+
+
+def _episode_trace(draft: StoryAdaptationDraft, scoped: list[StoryMapNode]) -> _EpisodeTrace:
+    canonical_character_ids = approved_canonical_character_ids(
+        characters=list(draft.characters),
+        character_bible=list(draft.character_bible),
+        scene_beats=list(draft.scene_beats),
+    )
+    scoped_fact_ids = _fact_ids_for_beats(draft, {beat.beat_id for beat in scoped})
+    fact_ids_by_alias: dict[str, set[str]] = {}
+    for fact in draft.story_fact_ledger:
+        fact_id = str(fact.fact_id or "").strip()
+        source_beat_id = str(fact.source_beat_id or "").strip()
+        if not fact_id:
+            continue
+        fact_ids_by_alias.setdefault(fact_id, set()).add(fact_id)
+        if source_beat_id:
+            fact_ids_by_alias.setdefault(source_beat_id, set()).add(fact_id)
+    bridge_ids = {
+        bridge.bridge_id
+        for bridge in draft.narrative_bridges
+        if _canonical_bridge_fact_ids(bridge, fact_ids_by_alias) & scoped_fact_ids
+    }
+    scene_beats = [scene.model_dump() for scene in draft.scene_beats if set(scene.source_fact_ids) & scoped_fact_ids]
+    return _EpisodeTrace(canonical_character_ids, scoped_fact_ids, fact_ids_by_alias, bridge_ids, scene_beats)
+
+
+# ---------------------------------------------------------------- generation
+
+
+def _batch_contract(draft: StoryAdaptationDraft, batch_beats: list[StoryMapNode]) -> _BatchContract:
+    beat_ids = {beat.beat_id for beat in batch_beats}
+    fact_ids = _fact_ids_for_beats(draft, beat_ids)
+    narrative_beats = [scene for scene in draft.narrative_beats if set(scene.source_beat_ids) & beat_ids]
+    narrative_beat_ids = [scene.narrative_beat_id for scene in narrative_beats]
+    return _BatchContract(
+        beat_ids=beat_ids,
+        scene_beats=[scene.model_dump() for scene in draft.scene_beats if set(scene.source_fact_ids) & fact_ids],
+        minimum_frames=sum(scene.minimum_frame_count for scene in narrative_beats),
+        narrative_beat_ids=narrative_beat_ids,
+        narrative_to_story_beat_id={
+            scene.narrative_beat_id: scene.source_beat_ids[0]
+            for scene in draft.narrative_beats
+            if scene.source_beat_ids and scene.narrative_beat_id in narrative_beat_ids
+        },
+    )
+
+
+def _generate_episode_frames(
+    episode: StoryEpisodeDraft,
+    scoped: list[StoryMapNode],
+    draft: StoryAdaptationDraft,
+    chat: ChatJsonFn,
+    trace: _EpisodeTrace,
+    telemetry_callback: StoryboardTelemetryCallback | None,
+) -> list[StoryboardFrameDraft]:
+    """Request the episode's frames batch by batch, carrying continuity state between batches."""
+    frames: list[StoryboardFrameDraft] = []
+    previous_batch_state: dict[str, Any] | None = None
+    batches = _storyboard_beat_batches(scoped)
+    for batch_no, batch_beats in enumerate(batches, start=1):
+        batch_frames = _generate_batch_frames(
+            episode,
+            draft,
+            chat,
+            trace,
+            batch_beats,
+            batch_no=batch_no,
+            batch_count=len(batches),
+            previous_batch_state=previous_batch_state,
+            telemetry_callback=telemetry_callback,
+        )
+        if previous_batch_state is not None and batch_frames:
+            batch_frames[0] = batch_frames[0].model_copy(update={"previous_state": previous_batch_state})
+        batch_frames = [
+            frame.model_copy(update={"frame_no": len(frames) + index})
+            for index, frame in enumerate(batch_frames, start=1)
+        ]
+        frames.extend(batch_frames)
+        previous_batch_state = dict(batch_frames[-1].next_state or {}) if batch_frames else previous_batch_state
+    return frames
+
+
+_STORYBOARD_MAX_ATTEMPTS = 3
+
+
+def _generate_batch_frames(
+    episode: StoryEpisodeDraft,
+    draft: StoryAdaptationDraft,
+    chat: ChatJsonFn,
+    trace: _EpisodeTrace,
+    batch_beats: list[StoryMapNode],
+    *,
+    batch_no: int,
+    batch_count: int,
+    previous_batch_state: dict[str, Any] | None,
+    telemetry_callback: StoryboardTelemetryCallback | None,
+) -> list[StoryboardFrameDraft]:
+    """Ask the model for one batch, retrying with a targeted repair request (max 3 attempts)."""
+    contract = _batch_contract(draft, batch_beats)
+    repair_context: dict[str, Any] | None = None
+    batch_frames: list[StoryboardFrameDraft] = []
+    accepted_frames_by_narrative_id: dict[str, StoryboardFrameDraft] = {}
+    for attempt in range(1, _STORYBOARD_MAX_ATTEMPTS + 1):
+        payload = _storyboard_batch_payload(
+            episode, draft, trace, contract, batch_beats, batch_no, batch_count, previous_batch_state, repair_context
+        )
+        messages = build_storyboard_prompt(payload, age_range=draft.age_range)
+        telemetry = {
+            "request_kind": "storyboard_batch",
+            "episode_no": episode.episode_no,
+            "batch_no": batch_no,
+            "batch_count": batch_count,
+            "attempt": attempt,
+            "source_beat_count": len(batch_beats),
+            "source_beat_ids": [beat.beat_id for beat in batch_beats],
+            "input_token_estimate": _estimate_tokens(messages),
+            "model": Settings().llm_model,
+        }
+        started_at = time.perf_counter()
+        raw = _call_storyboard_model(
+            chat, messages, telemetry, started_at, telemetry_callback, episode.episode_no, batch_no, batch_count
+        )
+        try:
+            batch_frames = _storyboard_frames_from_llm(raw, episode_no=episode.episode_no)
+        except _StoryboardPlanningFailure as exc:
+            _emit_storyboard_telemetry(
+                telemetry_callback,
+                telemetry,
+                started_at,
+                outcome="failed",
+                output_token_estimate=_estimate_tokens(raw),
+                error_code=exc.code,
+            )
+            if attempt == _STORYBOARD_MAX_ATTEMPTS:
+                raise
+            repair_context = {
+                "attempt": attempt,
+                "error_code": exc.code,
+                "error_message": str(exc),
+                "instruction": "上一轮没有返回可用的 frames JSON。必须只返回符合 schema 的 frames 对象，逐字使用输入的事实、桥接和角色 ID。",
+            }
+            continue
+        raw_frame_count = len(batch_frames)
+        returned_story_beat_ids = sorted({frame.story_beat_id for frame in batch_frames})
+        batch_frames = _filter_batch_frames(batch_frames, contract, episode_no=episode.episode_no, batch_no=batch_no)
+        _emit_storyboard_telemetry(
+            telemetry_callback,
+            telemetry,
+            started_at,
+            outcome="succeeded",
+            output_token_estimate=_estimate_tokens(raw),
+            raw_frame_count=raw_frame_count,
+            filtered_frame_count=len(batch_frames),
+            returned_story_beat_ids=returned_story_beat_ids,
+        )
+        for frame in batch_frames:
+            accepted_frames_by_narrative_id[frame.narrative_beat_id] = frame
+        batch_frames = [
+            accepted_frames_by_narrative_id[beat_id]
+            for beat_id in contract.narrative_beat_ids
+            if beat_id in accepted_frames_by_narrative_id
+        ]
+        actual_narrative_beat_ids = {frame.narrative_beat_id for frame in batch_frames}
+        missing_narrative_beat_ids = [
+            beat_id for beat_id in contract.narrative_beat_ids if beat_id not in actual_narrative_beat_ids
+        ]
+        if len(batch_frames) >= contract.minimum_frames and not missing_narrative_beat_ids:
+            break
+        if attempt == _STORYBOARD_MAX_ATTEMPTS:
+            missing = ", ".join(missing_narrative_beat_ids) or "无（仅数量不足）"
+            raise _StoryboardPlanningFailure(
+                "storyboard_density_insufficient",
+                f"第 {episode.episode_no} 集第 {batch_no} 批分镜密度不足：要求至少 {contract.minimum_frames} 个，"
+                f"实际有效 {len(batch_frames)} 个；缺失叙事单元：{missing}。已尝试定向补生成 2 次。",
+            )
+        repair_context = {
+            "attempt": attempt,
+            "required_minimum_frame_count": contract.minimum_frames,
+            "actual_frame_count": len(batch_frames),
+            "missing_narrative_beat_ids": missing_narrative_beat_ids,
+            "instruction": "只补充缺失叙事单元，保留已有剧情顺序，不要复制已有分镜或拆成多集。",
+        }
+    return batch_frames
+
+
+def _storyboard_batch_payload(
+    episode: StoryEpisodeDraft,
+    draft: StoryAdaptationDraft,
+    trace: _EpisodeTrace,
+    contract: _BatchContract,
+    batch_beats: list[StoryMapNode],
+    batch_no: int,
+    batch_count: int,
+    previous_batch_state: dict[str, Any] | None,
+    repair_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "episode": episode.model_dump(exclude={"frames"}),
+        "batch": {
+            "batch_no": batch_no,
+            "batch_count": batch_count,
+            "start_story_beat_id": batch_beats[0].beat_id,
+            "end_story_beat_id": batch_beats[-1].beat_id,
+        },
+        "beats": [beat.model_dump() for beat in batch_beats],
+        "approved_character_ids": sorted(set(trace.canonical_character_ids.values())),
+        "approved_character_aliases": trace.canonical_character_ids,
+        "approved_scene_beats": contract.scene_beats,
+        "character_lifecycle_ledger": [entry.model_dump() for entry in draft.character_lifecycle_ledger],
+        "storyboard_contract": {
+            "minimum_frame_count": contract.minimum_frames,
+            "required_narrative_beat_ids": contract.narrative_beat_ids,
+            "allowed_story_beat_ids": sorted(contract.beat_ids),
+            "narrative_to_story_beat_id": contract.narrative_to_story_beat_id,
+            "allow_multiple_episodes": (draft.episode_strategy or "").strip().lower() == "serial",
+        },
+    }
+    if previous_batch_state is not None:
+        payload["previous_batch_state"] = previous_batch_state
+    if repair_context is not None:
+        payload["repair_request"] = repair_context
+    return payload
+
+
+def _emit_storyboard_telemetry(
+    callback: StoryboardTelemetryCallback | None,
+    telemetry: dict[str, Any],
+    started_at: float,
+    **fields: Any,
+) -> None:
+    if callback is None:
+        return
+    outcome = fields.pop("outcome")
+    output_token_estimate = fields.pop("output_token_estimate")
+    callback(
+        {
+            **telemetry,
+            "outcome": outcome,
+            "output_token_estimate": output_token_estimate,
+            "elapsed_ms": round((time.perf_counter() - started_at) * 1000),
+            **fields,
+        }
+    )
+
+
+def _call_storyboard_model(
+    chat: ChatJsonFn,
+    messages: list[dict[str, str]],
+    telemetry: dict[str, Any],
+    started_at: float,
+    telemetry_callback: StoryboardTelemetryCallback | None,
+    episode_no: int,
+    batch_no: int,
+    batch_count: int,
+) -> Any:
+    try:
+        return chat(messages)
+    except Exception as exc:
+        _emit_storyboard_telemetry(
+            telemetry_callback,
+            telemetry,
+            started_at,
+            outcome="failed",
+            output_token_estimate=0,
+            error_type=type(exc).__name__,
+        )
+        raise _StoryboardPlanningFailure(
+            "storyboard_llm_failed",
+            f"第 {episode_no} 集第 {batch_no}/{batch_count} 批分镜模型调用失败: {exc}",
+        ) from exc
+
+
+def _filter_batch_frames(
+    batch_frames: list[StoryboardFrameDraft], contract: _BatchContract, *, episode_no: int, batch_no: int
+) -> list[StoryboardFrameDraft]:
+    """Map frames onto this batch's story beats and reject unreviewed narrative units."""
+    batch_frames = _normalize_storyboard_story_beat_ids(
+        batch_frames,
+        batch_beat_ids=contract.beat_ids,
+        narrative_to_story_beat_id=contract.narrative_to_story_beat_id,
+    )
+    batch_frames = [frame for frame in batch_frames if frame.story_beat_id in contract.beat_ids]
+    invalid_narrative_beat_ids = sorted(
+        {frame.narrative_beat_id for frame in batch_frames} - set(contract.narrative_beat_ids)
+    )
+    if invalid_narrative_beat_ids:
+        raise _StoryboardPlanningFailure(
+            "character_contract_invalid",
+            f"第 {episode_no} 集第 {batch_no} 批分镜引用了未审核的叙事单元: {', '.join(invalid_narrative_beat_ids)}",
+        )
+    return batch_frames
+
+
+# ---------------------------------------------------------------- trace repair
+
+
+def _approved_bridges_by_id(draft: StoryAdaptationDraft, trace: _EpisodeTrace) -> dict[str, set[str]]:
+    return {
+        bridge.bridge_id: _canonical_bridge_fact_ids(bridge, trace.fact_ids_by_alias)
+        for bridge in draft.narrative_bridges
+        if bridge.bridge_id in trace.bridge_ids
+    }
+
+
+def _bridge_ids_by_fact_alias(
+    draft: StoryAdaptationDraft, approved_bridges_by_id: dict[str, set[str]]
+) -> dict[str, list[str]]:
+    """Index approved bridges by every ID a model might put in ``narrative_bridge_ids``."""
+    bridge_ids_by_fact: dict[str, list[str]] = {}
+    for bridge_id, fact_ids in approved_bridges_by_id.items():
+        for fact_id in fact_ids:
+            bridge_ids_by_fact.setdefault(fact_id, []).append(bridge_id)
+    # Some providers copy the source-story beat ID into
+    # narrative_bridge_ids. Keep that compatibility repair explicit: the
+    # persisted contract still stores the approved fact and bridge IDs.
+    for fact in draft.story_fact_ledger:
+        source_beat_id = str(fact.source_beat_id or "").strip()
+        fact_id = str(fact.fact_id or "").strip()
+        if not source_beat_id or not fact_id:
+            continue
+        for bridge_id in bridge_ids_by_fact.get(fact_id, []):
+            if bridge_id not in bridge_ids_by_fact.setdefault(source_beat_id, []):
+                bridge_ids_by_fact[source_beat_id].append(bridge_id)
+    # A storyboard model may use the finer-grained narrative beat ID in
+    # the bridge field. Resolve it through the same approved fact ledger.
+    for narrative_beat in draft.narrative_beats:
+        narrative_beat_id = str(narrative_beat.narrative_beat_id or "").strip()
+        if not narrative_beat_id:
+            continue
+        narrative_bridge_alias = narrative_beat_id.replace("nb_", "bridge_", 1)
+        for source_beat_id in narrative_beat.source_beat_ids:
+            for bridge_id in bridge_ids_by_fact.get(str(source_beat_id).strip(), []):
+                if bridge_id not in bridge_ids_by_fact.setdefault(narrative_beat_id, []):
+                    bridge_ids_by_fact[narrative_beat_id].append(bridge_id)
+                if bridge_id not in bridge_ids_by_fact.setdefault(narrative_bridge_alias, []):
+                    bridge_ids_by_fact[narrative_bridge_alias].append(bridge_id)
+    return bridge_ids_by_fact
+
+
+def _scenes_by_narrative_id(
+    draft: StoryAdaptationDraft, approved_scene_beats: list[dict[str, Any]]
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Join scene-ledger entries (keyed by source beat) to narrative beat IDs.
+
+    Persisted v3 adaptations use source beat IDs for scene ledger keys,
+    while storyboard frames use the finer-grained narrative beat IDs.
+    Join through NarrativeBeat.source_beat_ids instead of assuming both
+    identifiers are interchangeable. Returns the lookup and the scene list
+    used for character-contract validation.
+    """
+    scene_by_id = {
+        str(scene.get("beat_id", "")): scene for scene in approved_scene_beats if str(scene.get("beat_id", ""))
+    }
+    scene_by_narrative_id = dict(scene_by_id)
+    validation_scene_beats = list(approved_scene_beats)
+    for narrative_beat in draft.narrative_beats:
+        source_scene = next(
+            (
+                scene_by_id[source_beat_id]
+                for source_beat_id in narrative_beat.source_beat_ids
+                if source_beat_id in scene_by_id
+            ),
+            None,
+        )
+        if source_scene is not None:
+            scene_by_narrative_id[narrative_beat.narrative_beat_id] = source_scene
+            validation_scene_beats.append({**source_scene, "beat_id": narrative_beat.narrative_beat_id})
+    return scene_by_narrative_id, validation_scene_beats
+
+
+def _repair_episode_frame_traces(
+    frames: list[StoryboardFrameDraft], draft: StoryAdaptationDraft, trace: _EpisodeTrace
+) -> list[StoryboardFrameDraft]:
+    approved_bridges_by_id = _approved_bridges_by_id(draft, trace)
+    bridge_ids_by_fact = _bridge_ids_by_fact_alias(draft, approved_bridges_by_id)
+    scene_by_narrative_id, _ = _scenes_by_narrative_id(draft, trace.scene_beats)
+    return [
+        _repair_frame_trace(
+            frame,
+            scene_by_narrative_id.get(frame.narrative_beat_id),
+            draft,
+            trace,
+            bridge_ids_by_fact,
+            approved_bridges_by_id,
+        )
+        for frame in frames
+    ]
+
+
+def _frame_fact_aliases(
+    frame: StoryboardFrameDraft, scene: dict[str, Any] | None, draft: StoryAdaptationDraft
+) -> list[Any]:
+    """Every ID the frame (or its scene) uses that may name a ledger fact, in priority order."""
+    narrative_fact_aliases = next(
+        (
+            list(narrative_beat.source_beat_ids)
+            for narrative_beat in draft.narrative_beats
+            if narrative_beat.narrative_beat_id == frame.narrative_beat_id
+        ),
+        [],
+    )
+    raw_fact_aliases: list[Any] = []
+    for aliases in (
+        list(frame.source_fact_ids),
+        list((scene or {}).get("source_fact_ids") or []),
+        list(frame.source_beat_ids),
+        ([frame.story_beat_id] if frame.story_beat_id else []),
+        narrative_fact_aliases,
+    ):
+        for alias in aliases:
+            if alias not in raw_fact_aliases:
+                raw_fact_aliases.append(alias)
+    return raw_fact_aliases
+
+
+def _repair_frame_trace(
+    frame: StoryboardFrameDraft,
+    scene: dict[str, Any] | None,
+    draft: StoryAdaptationDraft,
+    trace: _EpisodeTrace,
+    bridge_ids_by_fact: dict[str, list[str]],
+    approved_bridges_by_id: dict[str, set[str]],
+) -> StoryboardFrameDraft:
+    """Rewrite a frame's fact / bridge references onto approved canonical IDs."""
+    raw_fact_aliases = _frame_fact_aliases(frame, scene, draft)
+    effective_fact_ids = [
+        fact_id
+        for raw_fact_id in raw_fact_aliases
+        for fact_id in trace.fact_ids_by_alias.get(str(raw_fact_id).strip(), set())
+    ]
+    if not effective_fact_ids:
+        effective_fact_ids = [
+            str(raw_fact_id).strip() for raw_fact_id in raw_fact_aliases if str(raw_fact_id).strip() in trace.fact_ids
+        ]
+    inferred_bridge_ids = list(
+        dict.fromkeys(
+            bridge_id
+            for fact_id in effective_fact_ids
+            for bridge_id in bridge_ids_by_fact.get(str(fact_id).strip(), [])
+        )
+    )
+    updates: dict[str, Any] = {}
+    normalized_fact_ids = list(dict.fromkeys(effective_fact_ids))
+    if normalized_fact_ids and list(frame.source_fact_ids) != normalized_fact_ids:
+        updates["source_fact_ids"] = normalized_fact_ids
+    if scene is None:
+        if inferred_bridge_ids and not frame.narrative_bridge_ids:
+            updates["narrative_bridge_ids"] = inferred_bridge_ids
+    else:
+        bridge_update = _repaired_bridge_ids(
+            frame, scene, inferred_bridge_ids, bridge_ids_by_fact, approved_bridges_by_id
+        )
+        if bridge_update is not None:
+            updates["narrative_bridge_ids"] = bridge_update
+    if not updates:
+        return frame
+    quality_checks = dict(frame.quality_checks or {})
+    quality_checks["trace_repaired"] = True
+    updates["quality_checks"] = quality_checks
+    return frame.model_copy(update=updates)
+
+
+def _repaired_bridge_ids(
+    frame: StoryboardFrameDraft,
+    scene: dict[str, Any],
+    inferred_bridge_ids: list[str],
+    bridge_ids_by_fact: dict[str, list[str]],
+    approved_bridges_by_id: dict[str, set[str]],
+) -> list[str] | None:
+    """Return the frame's corrected bridge IDs, or ``None`` when no change is needed."""
+    bridge_ids = [str(bridge_id).strip() for bridge_id in frame.narrative_bridge_ids if str(bridge_id).strip()]
+    normalized_bridge_ids: list[str] = []
+    bridge_id_repaired = False
+    for bridge_id in bridge_ids:
+        candidates = bridge_ids_by_fact.get(bridge_id, [])
+        if bridge_id not in approved_bridges_by_id and candidates:
+            for candidate in candidates:
+                if candidate not in normalized_bridge_ids:
+                    normalized_bridge_ids.append(candidate)
+            bridge_id_repaired = True
+        else:
+            normalized_bridge_ids.append(bridge_id)
+    if bridge_id_repaired:
+        return normalized_bridge_ids
+    if bridge_ids:
+        return None
+    if scene.get("narrative_bridge_ids"):
+        return list(scene["narrative_bridge_ids"])
+    fallback = [
+        bridge_id
+        for bridge_id in (
+            inferred_bridge_ids
+            or [
+                bridge_id
+                for fact_id in frame.source_fact_ids
+                for bridge_id in bridge_ids_by_fact.get(str(fact_id).strip(), [])
+            ]
+        )
+        if bridge_id not in normalized_bridge_ids
+    ]
+    return fallback or None
+
+
+# ---------------------------------------------------------------- validation
+
+
+def _assert_frames_reference_approved_trace(
+    frames: list[StoryboardFrameDraft], draft: StoryAdaptationDraft, trace: _EpisodeTrace, *, episode_no: int
+) -> None:
+    approved_bridges_by_id = _approved_bridges_by_id(draft, trace)
+    for frame in frames:
+        frame_fact_ids = set(frame.source_fact_ids)
+        frame_bridge_ids = set(frame.narrative_bridge_ids)
+        invalid_fact_ids = sorted(frame_fact_ids - trace.fact_ids)
+        invalid_bridge_ids = sorted(frame_bridge_ids - trace.bridge_ids)
+        unrelated_bridge_ids = sorted(
+            bridge_id
+            for bridge_id in frame_bridge_ids & trace.bridge_ids
+            if not (approved_bridges_by_id[bridge_id] & frame_fact_ids)
+        )
+        if not frame_fact_ids or not frame_bridge_ids or invalid_fact_ids or invalid_bridge_ids or unrelated_bridge_ids:
+            raise _StoryboardPlanningFailure(
+                "storyboard_schema_invalid",
+                f"第 {episode_no} 集分镜引用了未审核的事实或扩写桥接: "
+                f"事实={invalid_fact_ids or ('空' if not frame_fact_ids else '无')}，"
+                f"桥接={invalid_bridge_ids or unrelated_bridge_ids or ('空' if not frame_bridge_ids else '无')}",
+            )
+
+
+def _apply_character_contract(
+    frames: list[StoryboardFrameDraft],
+    draft: StoryAdaptationDraft,
+    beats: list[StoryMapNode],
+    trace: _EpisodeTrace,
+) -> list[StoryboardFrameDraft]:
+    _, validation_scene_beats = _scenes_by_narrative_id(draft, trace.scene_beats)
+    contract = validate_storyboard_character_contract(
+        frames,
+        canonical_character_ids=trace.canonical_character_ids,
+        approved_scene_beats=validation_scene_beats,
+        character_lifecycle_ledger=draft.character_lifecycle_ledger,
+        story_beat_order=[beat.beat_id for beat in beats],
+        repair_missing_required_scene_actors=True,
+    )
+    if contract.blocked:
+        issue = contract.issues[0]
+        raise _StoryboardPlanningFailure(issue.code, issue.message)
+    names = {character.character_id: character.name for character in draft.characters}
+    return [
+        frame.model_copy(
+            update={
+                **normalized,
+                "visible_characters": list(normalized["required_character_ids"]),
+                "forbidden_characters": list(normalized["forbidden_character_ids"]),
+                "characters_on_screen": [
+                    {"character_id": character_id, "name": names.get(character_id, character_id)}
+                    for character_id in normalized["required_character_ids"]
+                ],
+            }
+        )
+        for frame, normalized in zip(frames, contract.normalized_frames, strict=True)
+    ]
 
 
 def _storyboard_frames_from_llm(raw: Any, *, episode_no: int) -> list[StoryboardFrameDraft]:
