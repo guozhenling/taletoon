@@ -35,7 +35,14 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        # Runner package mirrors occasionally fail to sync; retry before giving up.
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && break
+            echo "apt attempt $attempt failed; retrying in 15s" >&2
+            sleep 15
+          done
+          ffmpeg -version | head -1
       - run: pip install -e '.[dev]'
       - name: Run tests
         run: pytest -n auto --cov=taletoon --cov-report=term-missing:skip-covered
