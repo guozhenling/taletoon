@@ -1,0 +1,86 @@
+{
+  "manifest_version": "public-domain-v1",
+  "sources": [
+    {
+      "collection_key": "grimm",
+      "source_family": "格林童话",
+      "source_edition": "Project Gutenberg #2591",
+      "source_url": "https://www.gutenberg.org/ebooks/2591",
+      "source_file": "grimm-2591.txt",
+      "source_attribution": "Jacob Grimm and Wilhelm Grimm; English text based on Edgar Taylor and Marian Edwardes",
+      "stories": [
+        ["golden_bird", "金鸟", "The Golden Bird"],
+        ["hans_in_luck", "好运汉斯", "Hans in Luck"],
+        ["briar_rose", "睡美人", "Briar Rose"],
+        ["twelve_dancing_princesses", "十二个跳舞的公主", "The Twelve Dancing Princesses"],
+        ["fisherman_and_wife", "渔夫和他的妻子", "The Fisherman and His Wife"],
+        ["frog_prince", "青蛙王子", "The Frog-Prince"],
+        ["goose_girl", "鹅姑娘", "The Goose-Girl"],
+        ["rapunzel", "莴苣姑娘", "Rapunzel"],
+        ["hansel_and_gretel", "汉塞尔与格莱特", "Hansel and Gretel"],
+        ["mother_holle", "霍勒太太", "Mother Holle"],
+        ["little_red_cap", "小红帽", "Little Red-Cap [Little Red Riding Hood]"],
+        ["tom_thumb", "大拇指汤姆", "Tom Thumb"],
+        ["rumpelstiltskin", "侏儒怪", "Rumpelstiltskin"],
+        ["ashputtel", "灰姑娘", "Ashputtel"],
+        ["elves_and_shoemaker", "精灵与鞋匠", "The Elves and the Shoemaker"]
+      ]
+    },
+    {
+      "collection_key": "andersen",
+      "source_family": "安徒生童话",
+      "source_edition": "Project Gutenberg #1597",
+      "source_url": "https://www.gutenberg.org/ebooks/1597",
+      "source_file": "andersen-1597.txt",
+      "source_attribution": "H. C. Andersen; English text in Project Gutenberg #1597",
+      "stories": [
+        ["emperors_new_clothes", "皇帝的新装", "The Emperor's New Clothes"],
+        ["swineherd", "牧猪人", "The Swineherd"],
+        ["real_princess", "真正的公主", "The Real Princess"],
+        ["shoes_of_fortune", "幸运的套鞋", "The Shoes of Fortune"],
+        ["fir_tree", "坚定的锡兵", "The Fir Tree"],
+        ["snow_queen", "冰雪女王", "The Snow Queen"],
+        ["leap_frog", "跳蛙", "The Leap-Frog"],
+        ["elderbush", "接骨木树妈妈", "The Elderbush"],
+        ["bell", "钟", "The Bell"],
+        ["old_house", "老房子", "The Old House"],
+        ["happy_family", "幸福的一家", "The Happy Family"],
+        ["story_of_a_mother", "一个母亲的故事", "The Story of a Mother"],
+        ["shadow", "影子", "The Shadow"],
+        ["little_match_girl", "卖火柴的小女孩", "The Little Match Girl"],
+        ["dream_of_little_tuk", "小杜克的梦", "The Dream of Little Tuk"],
+        ["naughty_boy", "淘气的男孩", "The Naughty Boy"],
+        ["red_shoes", "红鞋", "The Red Shoes"]
+      ]
+    },
+    {
+      "collection_key": "arabian_nights",
+      "source_family": "一千零一夜",
+      "source_edition": "Project Gutenberg #128",
+      "source_url": "https://www.gutenberg.org/ebooks/128",
+      "source_file": "arabian-nights-128.txt",
+      "source_attribution": "Andrew Lang, selected and edited after the 1918 edition",
+      "stories": [
+        ["merchant_and_genius", "商人与魔鬼", "The Story of the Merchant and the Genius"],
+        ["first_old_man_and_hind", "老人和牝鹿", "The Story of the First Old Man and of the Hind"],
+        ["second_old_man_and_dogs", "老人和两条黑狗", "The Story of the Second Old Man, and of the Two Black Dogs"],
+        ["fisherman", "渔夫的故事", "The Story of the Fisherman"],
+        ["greek_king_and_physician", "希腊王与医生", "The Story of the Greek King and the Physician Douban"],
+        ["husband_and_parrot", "丈夫与鹦鹉", "The Story of the Husband and the Parrot"],
+        ["young_king_black_isles", "黑岛年轻国王", "The Story of the Young King of the Black Isles"],
+        ["three_calenders", "三个王子流浪者", "The Story of the Three Calenders, Sons of Kings"],
+        ["seven_voyages_sindbad", "辛巴达航海记", "The Seven Voyages of Sindbad the Sailor"],
+        ["little_hunchback", "小驼背", "The Little Hunchback"],
+        ["barber_fifth_brother", "理发师的第五个兄弟", "The Story of the Barber's Fifth Brother"],
+        ["camaralzaman_and_badoura", "卡玛拉尔扎曼王子", "The Adventures of Prince Camaralzaman and the Princess Badoura"],
+        ["noureddin_and_fair_persian", "努尔丁与波斯美人", "Noureddin and the Fair Persian"],
+        ["aladdin_lamp", "阿拉丁与神灯", "Aladdin and the Wonderful Lamp"],
+        ["haroun_al_raschid", "哈伦·拉希德历险", "The Adventures of Haroun-al-Raschid, Caliph of Bagdad"],
+        ["blind_baba_abdalla", "盲人巴巴·阿卜杜拉", "The Story of the Blind Baba-Abdalla"],
+        ["sidi_nouman", "西迪·努曼", "The Story of Sidi-Nouman"],
+        ["ali_cogia", "商人阿里·科吉亚", "The Story of Ali Colia, Merchant of Bagdad"],
+        ["enchanted_horse", "魔法木马", "The Enchanted Horse"]
+      ]
+    }
+  ]
+}

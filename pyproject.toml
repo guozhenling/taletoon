@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taletoon"
+version = "0.2.0"
+description = "LLM-orchestrated pipeline that turns public-domain fairy tales into narrated comic videos."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Zhenling Guo" }]
+dependencies = [
+  "fastapi>=0.110",
+  "python-multipart",
+  "httpx",
+  "pillow",
+  "uvicorn",
+  "sqlalchemy>=2.0",
+  "pydantic>=2",
+  "pydantic-settings",
+  "alembic",
+]
+
+[project.optional-dependencies]
+# Mocked browser UI tests (opt-in via RUN_BROWSER_UI_TESTS=1).
+browser = ["playwright"]
+postgres = ["psycopg[binary]"]
+dev = ["pytest", "pytest-cov", "pytest-timeout", "pytest-xdist", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+taletoon = ["**/*.json", "**/*.txt"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+timeout = 180
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+  "E501",   # long Chinese UI strings, prompts and inline HTML templates
+  "B008",   # FastAPI dependency defaults
+  "UP042",  # (str, Enum) kept: StrEnum changes str() output persisted in the DB
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["taletoon"]
+force-sort-within-sections = true

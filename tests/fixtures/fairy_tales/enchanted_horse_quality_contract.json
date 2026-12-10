@@ -1,0 +1,37 @@
+{
+  "source_id": "enchanted_horse",
+  "required_source_beat_ids": [
+    "banquet_setting",
+    "visitor_arrival",
+    "horse_reveal",
+    "horse_explanation",
+    "king_reaction",
+    "prince_interest",
+    "prince_mounts",
+    "prince_disappears",
+    "search_begins",
+    "prince_lands_abroad",
+    "foreign_court",
+    "princess_meets_prince",
+    "return_journey",
+    "horse_recovered",
+    "truth_revealed",
+    "family_reunion"
+  ],
+  "characters": [
+    {"character_id": "king", "name": "国王", "role": "court", "goal": "维护王国秩序"},
+    {"character_id": "indian_visitor", "name": "印度访客", "role": "inventor", "goal": "展示并交换魔法木马"},
+    {"character_id": "prince", "name": "王子", "role": "hero", "goal": "探索魔法木马并回到家人身边"},
+    {"character_id": "princess", "name": "公主", "role": "ally", "goal": "辨认真相并帮助王子"}
+  ],
+  "required_scene_purposes": [
+    "establishing",
+    "arrival",
+    "reveal",
+    "reaction",
+    "decision",
+    "consequence",
+    "turn",
+    "resolution"
+  ]
+}

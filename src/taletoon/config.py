@@ -1,0 +1,32 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_env: str = "dev"
+    database_url: str = "sqlite+pysqlite:///./work/taletoon.db"
+    llm_api_key: str | None = None
+    llm_base_url: str = "https://api.openai.com/v1/chat/completions"
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = 300.0
+    # Optional providers. Each is off until configured, so local planning and
+    # tests never require credentials.
+    multimodal_enabled: bool = False
+    multimodal_provider: str = "mimo"
+    multimodal_base_url: str = ""
+    multimodal_model: str = "mimo-v2.5"
+    multimodal_api_key: str | None = None
+    multimodal_max_video_seconds: int = 90
+    multimodal_max_frames: int = 12
+    multimodal_analyze_audio: bool = True
+    image_model_enabled: bool = False
+    image_provider: str = "openai_compatible"
+    image_base_url: str = "https://api.openai.com"
+    image_model: str = "gpt-image-2"
+    image_api_key: str | None = None
+    tts_model_enabled: bool = False
+    tts_provider: str = "openai_compatible"
+    tts_base_url: str = "https://api.openai.com"
+    tts_model: str = "gpt-4o-mini-tts"
+    tts_api_key: str | None = None

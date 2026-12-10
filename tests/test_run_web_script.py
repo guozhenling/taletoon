@@ -1,0 +1,18 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_run_web_script_bootstraps_local_environment() -> None:
+    body = (ROOT / "run-web.sh").read_text(encoding="utf-8")
+
+    assert 'cp "$ROOT_DIR/.env.example" "$ENV_FILE"' in body
+    assert 'APP_URL="${APP_URL:-http://127.0.0.1:8000/}"' in body
+    assert "uvicorn taletoon.api.main:app --reload --reload-dir src" in body
+    assert "--reload-dir outputs" not in body
+
+
+def test_env_example_uses_local_sqlite_default() -> None:
+    body = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "DATABASE_URL=sqlite+pysqlite:///./work/taletoon.db" in body

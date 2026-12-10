@@ -1,0 +1,543 @@
+{
+  "asset_root": "fairy_tale_autonomous_production_assets",
+  "project": {
+    "project_id": "ft-autonomous-001",
+    "title": "Three Little Pigs",
+    "target_word": "",
+    "target_word_cn": "",
+    "age_range": "3-5",
+    "template_id": "fairy_tale_comic_v2",
+    "generation_mode": "fairy_tale_comic_v2",
+    "project_kind": "fairy_tale_comic_v2",
+    "aspect_ratio": "16:9",
+    "status": "draft",
+    "story_brief": {
+      "source_id": "three_little_pigs",
+      "summary": "The three pigs choose different homes and learn why the brick house lasts."
+    },
+    "continuity_bible": {
+      "setting": "open countryside",
+      "weather": "clear day"
+    },
+    "character_bible": {
+      "pig_1": {"name": "Pip", "role": "builder"},
+      "pig_2": {"name": "Pep", "role": "builder"},
+      "pig_3": {"name": "Pia", "role": "builder"},
+      "wolf": {"name": "Wolf", "role": "visitor"}
+    },
+    "style_bible": {
+      "art_direction": "hand-painted storybook illustration",
+      "lighting": "warm daylight",
+      "palette": "gold, green, blue",
+      "subtitle_style": {
+        "mode": "storybook_yellow_top_v1",
+        "position": "top"
+      }
+    },
+    "safety_rules": {
+      "no_text": true,
+      "no_extra_characters": true
+    },
+    "settings": {
+      "voice_prompt": "clear, calm, and gentle",
+      "subtitle_mode": "bilingual",
+      "bgm_volume": 0.18,
+      "render": {
+        "aspect_ratio": "16:9"
+      }
+    }
+  },
+  "adaptation": {
+    "adaptation_id": "adaptation-ft-autonomous-001",
+    "project_id": "ft-autonomous-001",
+    "source_id": "three_little_pigs",
+    "status": "confirmed",
+    "age_range": "3-5",
+    "narration_language": "en",
+    "pacing_preference": "auto",
+    "episode_strategy": "dual_episode",
+    "story_quality_contract_version": "fairy_tale_v3",
+    "full_synopsis": "The pigs make different choices, the wolf tests each house, and the brick house keeps everyone safe.",
+    "plan_hash": "plan-hash-001",
+    "plan_status": "frozen",
+    "review_result_json": {
+      "blocked": false,
+      "issues": []
+    },
+    "visual_bible_json": {
+      "aspect_ratio": "16:9",
+      "style_preset": "storybook_comic_v1"
+    },
+    "source_beat_coverage_json": {
+      "covered": ["leave_home", "straw_choice", "wood_choice", "brick_choice"],
+      "missing": []
+    },
+    "quality_result_json": {
+      "blocked": false,
+      "issues": []
+    },
+    "generation_diagnostics_json": {
+      "fixture": "deterministic"
+    },
+    "planning_prompt_versions_json": {
+      "adaptation": "fairy_tale_v3_adaptation_v1",
+      "episode": "fairy_tale_v3_episode_v1",
+      "storyboard": "fairy_tale_v3_storyboard_v1"
+    },
+    "story_contract_snapshot_json": {
+      "contract_hash": "contract-hash-001"
+    },
+    "story_map_json": [
+      {"beat_id": "leave_home", "summary": "The pigs leave home and look for a place to build.", "order": 1},
+      {"beat_id": "straw_choice", "summary": "Pip builds quickly with straw.", "order": 2},
+      {"beat_id": "wood_choice", "summary": "Pep builds with wood and hopes it will be enough.", "order": 3},
+      {"beat_id": "brick_choice", "summary": "Pia chooses bricks for a safer house.", "order": 4}
+    ],
+    "narrative_beats_json": [
+      {
+        "narrative_beat_id": "nb_01_setup",
+        "source_beat_ids": ["leave_home"],
+        "cause": "The pigs want homes of their own.",
+        "action": "The pigs leave home and start looking for building materials.",
+        "effect": "Each pig makes a different choice."
+      },
+      {
+        "narrative_beat_id": "nb_02_action",
+        "source_beat_ids": ["straw_choice"],
+        "cause": "Pip wants a quick result.",
+        "action": "Pip gathers straw and builds a house fast.",
+        "effect": "The straw house is finished first."
+      },
+      {
+        "narrative_beat_id": "nb_03_reaction",
+        "source_beat_ids": ["wood_choice"],
+        "cause": "Pep wants something a little sturdier.",
+        "action": "Pep builds a wood house and invites everyone to look.",
+        "effect": "The pigs see that the wood house is stronger than straw."
+      },
+      {
+        "narrative_beat_id": "nb_04_resolution",
+        "source_beat_ids": ["brick_choice"],
+        "cause": "Pia wants a safer home that will last.",
+        "action": "Pia patiently builds a brick house.",
+        "effect": "The brick house becomes the safest home."
+      }
+    ]
+  },
+  "visual_version": {
+    "visual_version_id": "visual-ft-autonomous-001",
+    "project_id": "ft-autonomous-001",
+    "adaptation_id": "adaptation-ft-autonomous-001",
+    "version_no": 1,
+    "style_preset": "storybook_comic_v1",
+    "status": "approved",
+    "design_spec_json": {
+      "style": "storybook comic",
+      "aspect_ratio": "16:9"
+    }
+  },
+  "character_design_sheet": {
+    "sheet_id": "sheet-pig-001",
+    "visual_version_id": "visual-ft-autonomous-001",
+    "character_id": "pig_1",
+    "form_key": "default",
+    "is_recurring": true,
+    "status": "approved",
+    "design_spec_json": {
+      "character_id": "pig_1",
+      "name": "Pip",
+      "palette": "warm pink",
+      "wardrobe": "blue overalls"
+    },
+    "asset_ids_json": {
+      "reference": "asset-sheet-001"
+    }
+  },
+  "episodes": [
+    {
+      "episode_id": "episode-001",
+      "adaptation_id": "adaptation-ft-autonomous-001",
+      "episode_no": 1,
+      "title": "Choosing Homes",
+      "start_story_beat_id": "leave_home",
+      "end_story_beat_id": "wood_choice",
+      "summary": "The pigs leave home and choose straw and wood.",
+      "opening_state_json": {
+        "beat_id": "leave_home"
+      },
+      "closing_state_json": {
+        "beat_id": "wood_choice"
+      },
+      "narrative_beat_ids_json": ["nb_01_setup", "nb_02_action"],
+      "ending_type": "phase_resolution",
+      "is_final_episode": false,
+      "estimated_duration_seconds": 48,
+      "estimated_image_count": 2,
+      "estimated_cost_json": {
+        "image_cost": 2,
+        "tts_cost": 2
+      },
+      "episode_hash": "episode-hash-001",
+      "status": "confirmed"
+    },
+    {
+      "episode_id": "episode-002",
+      "adaptation_id": "adaptation-ft-autonomous-001",
+      "episode_no": 2,
+      "title": "The Brick House",
+      "start_story_beat_id": "brick_choice",
+      "end_story_beat_id": "brick_choice",
+      "summary": "Pia builds the brick house and keeps everyone safe.",
+      "opening_state_json": {
+        "beat_id": "brick_choice"
+      },
+      "closing_state_json": {
+        "beat_id": "brick_choice"
+      },
+      "narrative_beat_ids_json": ["nb_03_reaction", "nb_04_resolution"],
+      "ending_type": "final_resolution",
+      "is_final_episode": true,
+      "estimated_duration_seconds": 42,
+      "estimated_image_count": 1,
+      "estimated_cost_json": {
+        "image_cost": 1,
+        "tts_cost": 2
+      },
+      "episode_hash": "episode-hash-002",
+      "status": "confirmed"
+    }
+  ],
+  "comic_pages": [
+    {
+      "comic_page_id": "page-001",
+      "episode_id": "episode-001",
+      "visual_version_id": "visual-ft-autonomous-001",
+      "page_no": 1,
+      "layout_template": "landscape_quad_v2",
+      "canvas_aspect_ratio": "16:9",
+      "panel_aspect_ratio": "16:9",
+      "prompt_asset_id": "prompt-page-001",
+      "reference_asset_ids_json": ["asset-sheet-001"],
+      "visual_audit_json": {
+        "status": "passed",
+        "code": "",
+        "reference_set_hash": "refs-001"
+      },
+      "status": "confirmed",
+      "image_asset_id": "asset-image-001"
+    },
+    {
+      "comic_page_id": "page-002",
+      "episode_id": "episode-001",
+      "visual_version_id": "visual-ft-autonomous-001",
+      "page_no": 2,
+      "layout_template": "landscape_quad_v2",
+      "canvas_aspect_ratio": "16:9",
+      "panel_aspect_ratio": "16:9",
+      "prompt_asset_id": "prompt-page-002",
+      "reference_asset_ids_json": ["asset-sheet-001"],
+      "visual_audit_json": {
+        "status": "passed",
+        "code": "",
+        "reference_set_hash": "refs-002"
+      },
+      "status": "confirmed",
+      "image_asset_id": "asset-image-002"
+    },
+    {
+      "comic_page_id": "page-003",
+      "episode_id": "episode-002",
+      "visual_version_id": "visual-ft-autonomous-001",
+      "page_no": 3,
+      "layout_template": "landscape_quad_v2",
+      "canvas_aspect_ratio": "16:9",
+      "panel_aspect_ratio": "16:9",
+      "prompt_asset_id": "prompt-page-003",
+      "reference_asset_ids_json": ["asset-sheet-001"],
+      "visual_audit_json": {
+        "status": "passed",
+        "code": "",
+        "reference_set_hash": "refs-003"
+      },
+      "status": "confirmed",
+      "image_asset_id": "asset-image-003"
+    }
+  ],
+  "comic_panels": [
+    {
+      "panel_id": "panel-001",
+      "comic_page_id": "page-001",
+      "panel_no": 1,
+      "crop_rect_json": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1
+      },
+      "character_ids_json": ["pig_1", "pig_2"],
+      "action": "The pigs head out to build their own homes.",
+      "state_snapshot_json": {
+        "character_contract": {
+          "required_character_ids": ["pig_1", "pig_2"],
+          "forbidden_character_ids": []
+        }
+      }
+    },
+    {
+      "panel_id": "panel-002",
+      "comic_page_id": "page-002",
+      "panel_no": 1,
+      "crop_rect_json": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1
+      },
+      "character_ids_json": ["pig_2"],
+      "action": "Pep builds a quick wood house.",
+      "state_snapshot_json": {
+        "character_contract": {
+          "required_character_ids": ["pig_2"],
+          "forbidden_character_ids": []
+        }
+      }
+    },
+    {
+      "panel_id": "panel-003",
+      "comic_page_id": "page-003",
+      "panel_no": 1,
+      "crop_rect_json": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1
+      },
+      "character_ids_json": ["pig_3"],
+      "action": "Pia starts a brick house.",
+      "state_snapshot_json": {
+        "character_contract": {
+          "required_character_ids": ["pig_3"],
+          "forbidden_character_ids": []
+        }
+      }
+    },
+    {
+      "panel_id": "panel-004",
+      "comic_page_id": "page-003",
+      "panel_no": 2,
+      "crop_rect_json": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1
+      },
+      "character_ids_json": ["pig_3"],
+      "action": "The brick house becomes strong and safe.",
+      "state_snapshot_json": {
+        "character_contract": {
+          "required_character_ids": ["pig_3"],
+          "forbidden_character_ids": []
+        }
+      }
+    }
+  ],
+  "narrative_segments": [
+    {
+      "segment_id": "segment-001",
+      "panel_id": "panel-001",
+      "segment_no": 1,
+      "source_segment_id": "source-segment-001",
+      "intentional_repeat": false,
+      "subtitle_en": "The pigs leave home together.",
+      "subtitle_zh": "小猪们一起离开家。",
+      "tts_text_en": "The pigs leave home together.",
+      "duration_ms": 1800,
+      "subtitle_layout_json": {
+        "cues": [
+          {
+            "cue_id": "cue-001",
+            "source_segment_id": "source-segment-001",
+            "subtitle_en": "The pigs leave home together.",
+            "subtitle_zh": "小猪们一起离开家。",
+            "tts_text_en": "The pigs leave home together."
+          }
+        ]
+      }
+    },
+    {
+      "segment_id": "segment-002",
+      "panel_id": "panel-002",
+      "segment_no": 1,
+      "source_segment_id": "source-segment-002",
+      "intentional_repeat": false,
+      "subtitle_en": "Pep builds a wood house.",
+      "subtitle_zh": "Pep 建起一座木头房子。",
+      "tts_text_en": "Pep builds a wood house.",
+      "duration_ms": 1800,
+      "subtitle_layout_json": {
+        "cues": [
+          {
+            "cue_id": "cue-002",
+            "source_segment_id": "source-segment-002",
+            "subtitle_en": "Pep builds a wood house.",
+            "subtitle_zh": "Pep 建起一座木头房子。",
+            "tts_text_en": "Pep builds a wood house."
+          }
+        ]
+      }
+    },
+    {
+      "segment_id": "segment-003",
+      "panel_id": "panel-003",
+      "segment_no": 1,
+      "source_segment_id": "source-segment-003",
+      "intentional_repeat": false,
+      "subtitle_en": "Pia carefully stacks bricks.",
+      "subtitle_zh": "Pia 小心地把砖块一块块堆起来。",
+      "tts_text_en": "Pia carefully stacks bricks.",
+      "duration_ms": 1800,
+      "subtitle_layout_json": {
+        "cues": [
+          {
+            "cue_id": "cue-003",
+            "source_segment_id": "source-segment-003",
+            "subtitle_en": "Pia carefully stacks bricks.",
+            "subtitle_zh": "Pia 小心地把砖块一块块堆起来。",
+            "tts_text_en": "Pia carefully stacks bricks."
+          }
+        ]
+      }
+    },
+    {
+      "segment_id": "segment-004",
+      "panel_id": "panel-004",
+      "segment_no": 1,
+      "source_segment_id": "source-segment-004",
+      "intentional_repeat": false,
+      "subtitle_en": "The brick house keeps everyone safe.",
+      "subtitle_zh": "砖房让大家都很安全。",
+      "tts_text_en": "The brick house keeps everyone safe.",
+      "duration_ms": 1800,
+      "subtitle_layout_json": {
+        "cues": [
+          {
+            "cue_id": "cue-004",
+            "source_segment_id": "source-segment-004",
+            "subtitle_en": "The brick house keeps everyone safe.",
+            "subtitle_zh": "砖房让大家都很安全。",
+            "tts_text_en": "The brick house keeps everyone safe."
+          }
+        ]
+      }
+    }
+  ],
+  "assets": [
+    {
+      "asset_id": "asset-image-001",
+      "project_id": "ft-autonomous-001",
+      "page_id": "page-001",
+      "asset_type": "image",
+      "path": "assets/page-001.png",
+      "mime_type": "image/png",
+      "provider": "image_provider",
+      "model_name": "stub-image-model",
+      "prompt": "page-001 prompt",
+      "asset_metadata": {
+        "renderer": "fairy_tale_comic_media_v1",
+        "adaptation_id": "adaptation-ft-autonomous-001",
+        "visual_version_id": "visual-ft-autonomous-001",
+        "comic_page_id": "page-001",
+        "asset_role": "image"
+      }
+    },
+    {
+      "asset_id": "asset-image-002",
+      "project_id": "ft-autonomous-001",
+      "page_id": "page-002",
+      "asset_type": "image",
+      "path": "assets/page-002.png",
+      "mime_type": "image/png",
+      "provider": "image_provider",
+      "model_name": "stub-image-model",
+      "prompt": "page-002 prompt",
+      "asset_metadata": {
+        "renderer": "fairy_tale_comic_media_v1",
+        "adaptation_id": "adaptation-ft-autonomous-001",
+        "visual_version_id": "visual-ft-autonomous-001",
+        "comic_page_id": "page-002",
+        "asset_role": "image"
+      }
+    },
+    {
+      "asset_id": "asset-image-003",
+      "project_id": "ft-autonomous-001",
+      "page_id": "page-003",
+      "asset_type": "image",
+      "path": "assets/page-003.png",
+      "mime_type": "image/png",
+      "provider": "image_provider",
+      "model_name": "stub-image-model",
+      "prompt": "page-003 prompt",
+      "asset_metadata": {
+        "renderer": "fairy_tale_comic_media_v1",
+        "adaptation_id": "adaptation-ft-autonomous-001",
+        "visual_version_id": "visual-ft-autonomous-001",
+        "comic_page_id": "page-003",
+        "asset_role": "image"
+      }
+    },
+    {
+      "asset_id": "asset-sheet-001",
+      "project_id": "ft-autonomous-001",
+      "page_id": null,
+      "asset_type": "image",
+      "path": "assets/pig-sheet.png",
+      "mime_type": "image/png",
+      "provider": "image_provider",
+      "model_name": "stub-image-model",
+      "prompt": "character sheet",
+      "asset_metadata": {
+        "asset_role": "character_design_sheet",
+        "visual_version_id": "visual-ft-autonomous-001",
+        "character_id": "pig_1"
+      }
+    },
+    {
+      "asset_id": "asset-bgm-001",
+      "project_id": "ft-autonomous-001",
+      "page_id": null,
+      "asset_type": "audio",
+      "path": "assets/river-bgm.mp3",
+      "mime_type": "audio/mpeg",
+      "provider": "audio_provider",
+      "model_name": "stub-bgm",
+      "prompt": "bgm",
+      "asset_metadata": {
+        "asset_role": "bgm",
+        "episode_scope": "series"
+      }
+    }
+  ],
+  "production_requests": {
+    "english_baseline": {
+      "request_id": "english-baseline",
+      "language": "en",
+      "episode_ids": ["episode-001", "episode-002"],
+      "subtitle_mode": "bilingual",
+      "image_asset_ids": ["asset-image-001", "asset-image-002", "asset-image-003"],
+      "reference_asset_ids": ["asset-sheet-001"],
+      "bgm_asset_id": "asset-bgm-001",
+      "reuse_image_assets": false
+    },
+    "chinese_variant": {
+      "request_id": "chinese-variant",
+      "language": "zh",
+      "source_request_id": "english-baseline",
+      "episode_ids": ["episode-001", "episode-002"],
+      "subtitle_mode": "zh_only",
+      "reference_asset_ids": ["asset-sheet-001"],
+      "bgm_asset_id": "asset-bgm-001",
+      "reuse_image_assets": true
+    }
+  }
+}
