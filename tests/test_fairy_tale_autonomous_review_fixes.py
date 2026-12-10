@@ -25,11 +25,8 @@ from taletoon.picturebook.production_repositories import (
     create_delivery_variant,
     create_or_reuse_bilingual_delivery_variants,
 )
-from taletoon.workbench.runner import (
-    WorkbenchTaskRunner,
-    _require_producible_story_plan,
-    _serialize_character_entries,
-)
+from taletoon.workbench.picturebook_support import _require_producible_story_plan, _serialize_character_entries
+from taletoon.workbench.runner import WorkbenchTaskRunner
 from tests.test_fairy_tale_autonomous_runner import _seed_autonomous_story_fixture
 
 

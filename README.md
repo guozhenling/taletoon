@@ -86,7 +86,7 @@ src/taletoon/
   image_generation/ image provider client
   multimodal/      multimodal review client
   llm/             chat client
-  workbench/       background task runner + automatic production orchestration
+  workbench/       background task runner (composed from per-domain mixins in task_runner/)
   db/              SQLAlchemy models and repositories
   api/             FastAPI routes and server-rendered workbench pages
 migrations/        Alembic
@@ -96,7 +96,7 @@ migrations/        Alembic
 
 - The bundled texts in `story_library/seed_catalog/snapshots/` are public-domain editions from [Project Gutenberg](https://www.gutenberg.org/). Each file keeps its original Project Gutenberg header and license.
 - The workbench UI is in Simplified Chinese, because the target audience is Chinese-speaking families learning English. Narration can be bilingual.
-- Large modules such as `workbench/runner.py` and `picturebook/fairy_tale_service.py` are queued for further decomposition.
+- Background tasks run in in-process threads with persisted, resumable production nodes. `WorkbenchTaskRunner` is composed from ten focused mixins (`workbench/task_runner/`), one per task family.
 
 ## Related
 

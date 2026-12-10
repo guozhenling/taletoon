@@ -23,7 +23,8 @@ from taletoon.picturebook.fairy_tale_automation import (
     AutomationTaskState,
     advance_automation,
 )
-from taletoon.workbench.runner import FairyTaleAutomaticProductionAdapter, WorkbenchTaskRunner
+from taletoon.workbench.automatic_adapter import FairyTaleAutomaticProductionAdapter
+from taletoon.workbench.runner import WorkbenchTaskRunner
 
 
 def _configure_env(monkeypatch, tmp_path) -> str:

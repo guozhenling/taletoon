@@ -56,12 +56,9 @@ from taletoon.story_library.repositories import create_story_draft
 from taletoon.story_library.schemas import StoryLibraryCreateRequest
 from taletoon.story_library.seed_service import seed_public_domain_catalog
 from taletoon.story_library.source_resolver import resolve_story_library_source
-from taletoon.workbench.runner import (
-    WorkbenchTaskRunner,
-    _automatic_submission_stage_is_allowed,
-    _automatic_task_is_owned,
-    _select_approved_visual_version,
-)
+from taletoon.workbench.automatic_support import _automatic_submission_stage_is_allowed, _automatic_task_is_owned
+from taletoon.workbench.picturebook_support import _select_approved_visual_version
+from taletoon.workbench.runner import WorkbenchTaskRunner
 
 
 def test_full_series_snapshot_preserves_chapter_specific_locks() -> None:

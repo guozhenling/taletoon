@@ -190,7 +190,6 @@ def test_three_pigs_e2e_full_multi_episode_production(tmp_path, monkeypatch) -> 
 
     # 5. episode-scoped production with stub providers (no real image/tts/ffmpeg)
     from taletoon.picturebook import image_pipeline, tts_client, video_composer
-    from taletoon.workbench import runner as runner_mod
 
     monkeypatch.setattr(image_pipeline, "_default_image_provider", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -198,7 +197,9 @@ def test_three_pigs_e2e_full_multi_episode_production(tmp_path, monkeypatch) -> 
     )
     monkeypatch.setattr(tts_client, "generate_picturebook_tts", lambda *a, **k: _stub_summary(k.get("page_ids") or []))
     monkeypatch.setattr(video_composer, "compose_picturebook_video", lambda *a, **k: _stub_video())
-    monkeypatch.setattr(runner_mod, "_validate_picturebook_project_ready", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *a, **k: None
+    )
     # bypass write_picturebook_outputs report dependencies for stubbed pipeline
     from taletoon.picturebook import reporting as pb_reporting
 

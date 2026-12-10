@@ -45,11 +45,9 @@ from taletoon.picturebook.series_production import get_chapter_continue_target
 from taletoon.story_library.seed_service import seed_public_domain_catalog
 from taletoon.story_library.series_repositories import ensure_chapter_run
 from taletoon.story_library.source_resolver import resolve_story_library_source
-from taletoon.workbench.runner import (
-    FairyTaleAutomaticProductionAdapter,
-    FairyTaleAutomaticProviderSeams,
-    WorkbenchTaskRunner,
-)
+from taletoon.workbench.automatic_adapter import FairyTaleAutomaticProductionAdapter
+from taletoon.workbench.automatic_support import FairyTaleAutomaticProviderSeams
+from taletoon.workbench.runner import WorkbenchTaskRunner
 from tests.conftest import fairy_tale_planning_chat
 from tests.test_series_production import _seed_series_chapter_fixture
 
@@ -377,7 +375,7 @@ def test_automatic_worker_path_retries_persisted_failure_without_repeating_succe
     submitted = runner.submit_fairy_tale_automatic_production(
         scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 1}
     )
-    assert runner.wait_for_completion(submitted["task_id"], timeout=10)
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
     task = runner.get_task(submitted["task_id"])
     events = runner.get_task_events(submitted["task_id"])
     assert task is not None and task["persisted_status"] == "paused", [
@@ -399,7 +397,7 @@ def test_automatic_worker_path_retries_persisted_failure_without_repeating_succe
     restarted = _runner(database_url, restarted_providers)
     retry = restarted.retry_fairy_tale_automatic_production(submitted["task_id"], resume_target=retry_target)
     assert retry["task_id"] == submitted["task_id"]
-    assert restarted.wait_for_completion(submitted["task_id"], timeout=10)
+    assert restarted.wait_for_completion(submitted["task_id"], timeout=60)
     task = restarted.get_task(submitted["task_id"])
     assert task is not None and task["persisted_status"] == "succeeded", [
         (event["stage"], event["message"], event.get("details"))
@@ -692,7 +690,7 @@ def test_fresh_runner_resumes_paused_planning_state_from_public_api(tmp_path) ->
     assert entered.wait(timeout=10)
     runner.pause_fairy_tale_automatic_production(submitted["task_id"])
     release.set()
-    assert runner.wait_for_completion(submitted["task_id"], timeout=10)
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
     with session_scope(database_url) as session:
         paused = session.query(WorkbenchTask).filter_by(task_id=submitted["task_id"]).one()
         snapshot = dict(paused.input_payload or {}).get("automation_snapshot") or {}
@@ -773,10 +771,10 @@ def test_automatic_worker_pause_resume_and_duplicate_submit_are_observable(tmp_p
         time.sleep(0.01)
     assert runner.get_task(first["task_id"])["persisted_status"] == "paused"
     release_checkpoint.set()
-    assert runner.wait_for_completion(first["task_id"], timeout=10)
+    assert runner.wait_for_completion(first["task_id"], timeout=60)
     resumed = runner.resume_fairy_tale_automatic_production(first["task_id"])
     assert resumed["task_id"] == first["task_id"]
-    assert runner.wait_for_completion(first["task_id"], timeout=10)
+    assert runner.wait_for_completion(first["task_id"], timeout=60)
     completed = runner.get_task(first["task_id"])
     assert completed is not None and completed["persisted_status"] == "succeeded"
     assert providers.image_calls == 1

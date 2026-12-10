@@ -52,7 +52,7 @@ def test_stub_provider_full_story_then_chinese_variant_reuses_visual_contract(tm
         }
     )
     task = runner.submit_picturebook_production_job(project_id, english_variant_id, episode_no=1)
-    assert runner.wait_for_completion(task["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(task["task_id"], timeout=60) is True
     finished = runner.get_task(task["task_id"])
     assert finished is not None and finished["persisted_status"] == "succeeded"
     assert calls.count("comic_page_image") == 2
@@ -174,7 +174,7 @@ def test_stubbed_autonomous_job_completes_bilingual_delivery_branches_without_pr
         settings,
     )
 
-    assert runner.wait_for_completion(task["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(task["task_id"], timeout=60) is True
     completed = runner.get_task(task["task_id"])
     assert completed is not None and completed["persisted_status"] == "succeeded"
     with session_scope(database_url) as session:

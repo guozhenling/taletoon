@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from taletoon.workbench.runner import _provider_diagnostic
+from taletoon.workbench.errors import _provider_diagnostic
 
 
 def test_provider_diagnostic_redacts_secrets_and_classifies_http_status() -> None:

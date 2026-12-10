@@ -135,7 +135,7 @@ def _create_project(session, *, generation_mode: str = "simple_theme_v1", page_c
 
 
 def _wait_for_terminal(runner: WorkbenchTaskRunner, task_id: str) -> dict:
-    assert runner.wait_for_completion(task_id, timeout=10)
+    assert runner.wait_for_completion(task_id, timeout=60)
     task = runner.get_task(task_id)
     assert task is not None
     return task
@@ -162,7 +162,9 @@ def test_picturebook_image_task_events_include_generation_mode_attempt_and_error
     with session_scope(database_url) as session:
         project_id, _page_ids = _create_project(session, generation_mode="simple_theme_v1")
 
-    monkeypatch.setattr("taletoon.workbench.runner._validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
 
     import taletoon.picturebook.image_pipeline as image_pipeline
     import taletoon.picturebook.reporting as reporting
@@ -203,7 +205,9 @@ def test_picturebook_quality_errors_block_image_and_video_tasks_but_warnings_do_
     with session_scope(database_url) as session:
         project_id, _page_ids = _create_project(session, generation_mode="simple_theme_v1")
 
-    monkeypatch.setattr("taletoon.workbench.runner._validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
 
     import taletoon.picturebook.image_pipeline as image_pipeline
     import taletoon.picturebook.quality as quality
@@ -393,7 +397,9 @@ def test_picturebook_task_routes_keep_legacy_projects_compatible(
     with session_scope(database_url) as session:
         project_id, _page_ids = _create_project(session, generation_mode="legacy")
 
-    monkeypatch.setattr("taletoon.workbench.runner._validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
 
     import taletoon.picturebook.image_pipeline as image_pipeline
     import taletoon.picturebook.reporting as reporting

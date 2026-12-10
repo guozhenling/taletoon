@@ -117,7 +117,9 @@ def test_episode_pipeline_task_submits_for_confirmed_without_real_providers(tmp_
     monkeypatch.setattr(runner_mod.WorkbenchTaskRunner, "_run_picturebook_tts", lambda self, task_id, **kw: None)
     monkeypatch.setattr(runner_mod.WorkbenchTaskRunner, "_run_picturebook_video", lambda self, task_id, **kw: None)
     # bypass model-settings readiness checks (no image/tts model configured in tests)
-    monkeypatch.setattr(runner_mod, "_validate_picturebook_project_ready", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *a, **k: None
+    )
 
     resp = client.post(
         "/workbench/tasks/picturebook-episode-pipeline",

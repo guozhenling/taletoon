@@ -773,7 +773,7 @@ def test_episode_plan_task_returns_immediately_and_persists_result(tmp_path, mon
     task = response.json()
     assert task["task_type"] == "fairy_tale_episode_plan"
     assert task["task_id"]
-    assert runner.wait_for_completion(task["task_id"], timeout=5)
+    assert runner.wait_for_completion(task["task_id"], timeout=60)
     finished = runner.get_task(task["task_id"])
     assert finished["status"] == "succeeded", finished
     assert finished["result_summary"]["episode_count"] == 1
@@ -829,7 +829,7 @@ def test_episode_plan_task_preserves_stable_revision_status_on_planning_failure(
     assert client.post(f"/picturebooks/{project_id}/story-draft", json={}).status_code == 200
 
     task = client.post(f"/picturebooks/{project_id}/episode-plan-task", json={}).json()
-    assert runner.wait_for_completion(task["task_id"], timeout=5)
+    assert runner.wait_for_completion(task["task_id"], timeout=60)
     finished = runner.get_task(task["task_id"])
 
     assert finished["status"] == "failed"

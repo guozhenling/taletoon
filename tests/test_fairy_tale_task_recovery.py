@@ -40,11 +40,9 @@ from taletoon.picturebook.production_repositories import (
     mark_node_succeeded,
 )
 from taletoon.picturebook.tts_client import TtsGenerationError
-from taletoon.workbench.runner import (
-    WorkbenchTaskRunner,
-    _is_retryable_production_error,
-    _run_with_sqlite_lock_retry,
-)
+from taletoon.workbench.errors import _is_retryable_production_error
+from taletoon.workbench.runner import WorkbenchTaskRunner
+from taletoon.workbench.task_store import _run_with_sqlite_lock_retry
 
 
 def _create_runner(tmp_path) -> tuple[str, WorkbenchTaskRunner]:

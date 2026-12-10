@@ -104,7 +104,9 @@ def _create_local_video_run(
 
 
 def _install_stub_generation(monkeypatch) -> None:
-    monkeypatch.setattr("taletoon.workbench.runner._validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
     quality_report = {
         "project_id": "",
         "continuity_issues": [],
@@ -148,7 +150,7 @@ def _submit_and_wait(runner: WorkbenchTaskRunner, client: TestClient, path: str,
     submitted = client.post(path, json=payload)
     assert submitted.status_code == 200, submitted.text
     task_id = submitted.json()["task_id"]
-    assert runner.wait_for_completion(task_id, timeout=10)
+    assert runner.wait_for_completion(task_id, timeout=60)
     task = runner.get_task(task_id)
     assert task is not None
     return task

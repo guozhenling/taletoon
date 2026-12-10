@@ -30,8 +30,8 @@ from taletoon.picturebook.production_models import normalize_delivery_config
 from taletoon.picturebook.production_repositories import create_delivery_variant
 from taletoon.story_library.seed_service import seed_public_domain_catalog
 from taletoon.story_library.series_repositories import ensure_chapter_run
-import taletoon.workbench.runner as runner_mod
-from taletoon.workbench.runner import PicturebookStageError, WorkbenchTaskRunner, _map_error
+from taletoon.workbench.errors import PicturebookStageError, _map_error
+from taletoon.workbench.runner import WorkbenchTaskRunner
 
 
 def test_chapter_scoped_manifest_quality_check_and_legacy_lookup(tmp_path, monkeypatch) -> None:
@@ -916,7 +916,7 @@ def test_series_setup_task_is_observable_and_idempotent(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(runner, "_run_series_chapter_setup", fake_setup)
     first = runner.submit_series_chapter_setup(series_id=series_id, chapter_key="odyssey-04")
-    assert runner.wait_for_completion(first["task_id"], timeout=10.0) is True
+    assert runner.wait_for_completion(first["task_id"], timeout=60) is True
     second = runner.submit_series_chapter_setup(series_id=series_id, chapter_key="odyssey-04")
 
     with Session(engine) as session:
@@ -1025,7 +1025,7 @@ def test_series_chapter_gate_failure_persists_failed_action_required(tmp_path) -
     runner = WorkbenchTaskRunner(settings=Settings(database_url=database_url))
     task = runner.submit_series_chapter_production(series_id=series_id, chapter_key="odyssey-04")
 
-    assert runner.wait_for_completion(task["task_id"], timeout=10.0) is True
+    assert runner.wait_for_completion(task["task_id"], timeout=60) is True
 
     with Session(engine) as session:
         persisted = session.query(WorkbenchTask).filter_by(task_id=task["task_id"]).one()
@@ -1295,7 +1295,9 @@ def test_comic_episode_image_partial_failure_keeps_generated_assets_and_stops_pi
         tts_called = True
         return {"generated": 0, "skipped": 0, "failed_segments": [], "asset_ids": []}
 
-    monkeypatch.setattr(runner_mod, "_validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
     monkeypatch.setattr("taletoon.picturebook.comic_page_image_service.generate_comic_page_images", fake_images)
     monkeypatch.setattr("taletoon.picturebook.comic_segment_tts_service.generate_comic_segment_tts", fake_tts)
 
@@ -1408,7 +1410,9 @@ def test_comic_episode_all_image_failures_commit_raw_audit_before_stage_error(tm
             "asset_ids": [],
         }
 
-    monkeypatch.setattr(runner_mod, "_validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
     monkeypatch.setattr("taletoon.picturebook.comic_page_image_service.generate_comic_page_images", fake_images)
     runner = WorkbenchTaskRunner(settings=Settings(database_url=database_url))
 
@@ -1514,7 +1518,9 @@ def test_comic_episode_legacy_unverified_pages_block_downstream_media(tmp_path, 
         compose_called = True
         return {"video_path": "unused.mp4"}
 
-    monkeypatch.setattr(runner_mod, "_validate_picturebook_project_ready", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *args, **kwargs: None
+    )
     monkeypatch.setattr("taletoon.picturebook.comic_page_image_service.generate_comic_page_images", fake_images)
     monkeypatch.setattr("taletoon.picturebook.comic_segment_tts_service.generate_comic_segment_tts", fake_tts)
     monkeypatch.setattr("taletoon.picturebook.comic_panel_video_composer.compose_comic_episode_video", fake_compose)

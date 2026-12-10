@@ -1,6 +1,6 @@
 import pytest
 
-from taletoon.workbench.runner import _raise_if_picturebook_stage_failed
+from taletoon.workbench.picturebook_support import _raise_if_picturebook_stage_failed
 
 
 def test_full_pipeline_stops_after_image_failures() -> None:

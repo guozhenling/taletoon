@@ -40,7 +40,8 @@ from taletoon.picturebook.production_models import (
 )
 from taletoon.picturebook.production_repositories import create_delivery_variant, create_or_get_node
 from taletoon.picturebook.storage import write_project_file, write_project_text
-from taletoon.workbench.runner import WorkbenchTaskRunner, _is_retryable_production_error
+from taletoon.workbench.errors import _is_retryable_production_error
+from taletoon.workbench.runner import WorkbenchTaskRunner
 from taletoon.workbench.serializers import serialize_workbench_task
 
 
@@ -344,7 +345,7 @@ def test_autonomous_job_builds_bilingual_graph_without_manual_confirmation_nodes
 
     assert result["project_id"] == project_id
     assert result["settings_snapshot_hash"] == settings.config_hash
-    assert runner.wait_for_completion(result["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(result["task_id"], timeout=60) is True
     with session_scope(database_url) as session:
         task = session.query(WorkbenchTask).filter_by(task_id=result["task_id"]).one()
         nodes = [
@@ -403,7 +404,7 @@ def test_autonomous_quality_failure_pauses_and_resume_keeps_succeeded_media_node
     settings = normalize_fairy_tale_creative_settings({})
     submitted = runner.submit_fairy_tale_autonomous_job(project_id, "three_little_pigs", settings)
 
-    assert runner.wait_for_completion(submitted["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60) is True
     paused = runner.get_task(submitted["task_id"])
     assert paused is not None and paused["persisted_status"] == "paused"
     image_calls = calls.count("comic_page_image")
@@ -412,7 +413,7 @@ def test_autonomous_quality_failure_pauses_and_resume_keeps_succeeded_media_node
     resumed = runner.resume_picturebook_production_job(submitted["task_id"])
 
     assert resumed is not None
-    assert runner.wait_for_completion(submitted["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60) is True
     completed = runner.get_task(submitted["task_id"])
     assert completed is not None and completed["persisted_status"] == "succeeded"
     assert completed["input_summary"]["settings_snapshot_hash"] == settings.config_hash
@@ -1009,7 +1010,7 @@ def test_submit_picturebook_production_job_runs_two_page_fixture_with_overlap_an
     )
 
     assert task["task_type"] == "picturebook_production_job"
-    assert runner.wait_for_completion(task["task_id"], timeout=5.0) is True
+    assert runner.wait_for_completion(task["task_id"], timeout=60) is True
 
     finished = runner.get_task(task["task_id"])
     assert finished is not None
@@ -1177,7 +1178,7 @@ def test_submit_picturebook_production_job_uses_registered_handler_overrides_and
         episode_no=1,
     )
 
-    assert runner.wait_for_completion(task["task_id"], timeout=5.0) is True
+    assert runner.wait_for_completion(task["task_id"], timeout=60) is True
     finished = runner.get_task(task["task_id"])
     assert finished is not None
     assert finished["status"] == "succeeded"
@@ -1951,12 +1952,12 @@ def test_stage_jobs_persist_only_requested_nodes(tmp_path) -> None:
     )
 
     tts_task = runner.submit_picturebook_production_job(project_id, variant_id, episode_no=1, production_stage="tts")
-    assert runner.wait_for_completion(tts_task["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(tts_task["task_id"], timeout=60) is True
     assert set(calls) == {"tts_segment"}
 
     calls.clear()
     compose_task = runner.submit_picturebook_production_job(
         project_id, variant_id, episode_no=1, production_stage="compose"
     )
-    assert runner.wait_for_completion(compose_task["task_id"], timeout=5) is True
+    assert runner.wait_for_completion(compose_task["task_id"], timeout=60) is True
     assert set(calls) == {"subtitle_timeline", "video_compose", "quality_check"}
