@@ -104,10 +104,19 @@ def db_session() -> Generator[Session, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_database(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default every test to its own SQLite file; tests may still override it."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+pysqlite:///{tmp_path / 'test.db'}")
+
+
+@pytest.fixture(autouse=True)
 def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests must never reach real platforms; fail fast if one tries."""
     import socket
 
+    # Drop proxy settings so every outbound connection is direct and hits the guard.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
     real_connect = socket.socket.connect
 
     def guarded_connect(self, address):  # noqa: ANN001

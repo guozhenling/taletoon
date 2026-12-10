@@ -5,6 +5,7 @@ import threading
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from taletoon.db.base import Base
@@ -43,8 +44,23 @@ def create_session_factory(database_url: str) -> sessionmaker[Session]:
     # SQLite database concurrently. SQLite does not serialize CREATE TABLE IF
     # NOT EXISTS reliably across separate connections, so guard local startup.
     with _SCHEMA_INIT_LOCK:
-        Base.metadata.create_all(engine)
+        _create_schema(engine)
     return sessionmaker(bind=engine)
+
+
+def _create_schema(engine: Engine) -> None:
+    """Create missing tables, tolerating another process doing the same.
+
+    The in-process lock does not cover a second process (e.g. a parallel test
+    worker or a CLI job) racing on the same SQLite file; if it wins between our
+    existence check and CREATE TABLE, simply re-run the idempotent check.
+    """
+    try:
+        Base.metadata.create_all(engine)
+    except OperationalError as exc:
+        if "already exists" not in str(exc):
+            raise
+        Base.metadata.create_all(engine)
 
 
 @contextmanager
