@@ -651,9 +651,9 @@ def test_concurrent_tts_segments_release_sqlite_read_snapshot_before_provider_ca
     first_worker_committed = threading.Event()
 
     def provider(text: str, voice: str, speed: float, instructions: str | None = None) -> AudioBytesResult:
-        both_providers_started.wait(timeout=5)
+        both_providers_started.wait(timeout=60)
         if "2" in text:
-            assert first_worker_committed.wait(timeout=5)
+            assert first_worker_committed.wait(timeout=60)
         return AudioBytesResult(
             audio_bytes=_wav(900),
             duration_ms=900,

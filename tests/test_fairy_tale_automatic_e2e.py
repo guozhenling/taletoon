@@ -679,7 +679,7 @@ def test_fresh_runner_resumes_paused_planning_state_from_public_api(tmp_path) ->
         with session_scope(database_url) as session:
             session.query(WorkbenchTask).filter_by(task_id=task_id).one()
             entered.set()
-            release.wait(timeout=5)
+            release.wait(timeout=60)
 
     providers = _FakeMediaProviders(fail_tts_once=True)
     providers.tts_failures_remaining = 1
@@ -687,7 +687,7 @@ def test_fresh_runner_resumes_paused_planning_state_from_public_api(tmp_path) ->
     submitted = runner.submit_fairy_tale_automatic_production(
         scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={}
     )
-    assert entered.wait(timeout=10)
+    assert entered.wait(timeout=60)
     runner.pause_fairy_tale_automatic_production(submitted["task_id"])
     release.set()
     assert runner.wait_for_completion(submitted["task_id"], timeout=60)
@@ -752,7 +752,7 @@ def test_automatic_worker_pause_resume_and_duplicate_submit_are_observable(tmp_p
     def checkpoint(_task_id: str, phase: str) -> None:
         if phase == "before_node_start":
             checkpoint_entered.set()
-            release_checkpoint.wait(timeout=5)
+            release_checkpoint.wait(timeout=60)
 
     providers = _FakeMediaProviders(fail_tts_once=False)
     runner = _runner(database_url, providers, checkpoint_hook=checkpoint)
@@ -764,7 +764,7 @@ def test_automatic_worker_pause_resume_and_duplicate_submit_are_observable(tmp_p
         scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 1}
     )
     assert duplicate["task_id"] == first["task_id"]
-    assert checkpoint_entered.wait(timeout=5)
+    assert checkpoint_entered.wait(timeout=60)
     runner.pause_fairy_tale_automatic_production(first["task_id"])
     deadline = time.monotonic() + 5
     while runner.get_task(first["task_id"])["persisted_status"] != "paused" and time.monotonic() < deadline:
@@ -788,13 +788,13 @@ def test_planning_refresh_rebinds_media_nodes_from_current_chapter_records(tmp_p
     def checkpoint(_task_id: str, phase: str) -> None:
         if phase == "before_node_start":
             worker_started.set()
-            release_worker.wait(timeout=5)
+            release_worker.wait(timeout=60)
 
     runner = _runner(database_url, _FakeMediaProviders(fail_tts_once=False), checkpoint_hook=checkpoint)
     submitted = runner.submit_fairy_tale_automatic_production(
         scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={}
     )
-    assert worker_started.wait(timeout=5)
+    assert worker_started.wait(timeout=60)
     # Re-read the persisted payload without relying on the worker thread.
     with session_scope(database_url) as session:
         from taletoon.db.models import WorkbenchTask

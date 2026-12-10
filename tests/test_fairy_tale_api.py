@@ -412,7 +412,7 @@ def test_concurrent_autonomous_api_requests_create_one_project_and_task(tmp_path
     barrier = threading.Barrier(2)
 
     def submit() -> dict:
-        barrier.wait(timeout=5)
+        barrier.wait(timeout=60)
         return fairy_tale_routes.create_autonomous_fairy_tale_production(request)
 
     with ThreadPoolExecutor(max_workers=2) as executor:

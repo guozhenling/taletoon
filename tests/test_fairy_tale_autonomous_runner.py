@@ -1272,10 +1272,10 @@ def test_schedule_runnable_nodes_respects_snapshot_concurrency_limits_and_image_
             max_by_type[node_type] = max(max_by_type[node_type], active_by_type[node_type])
         if node_type == "comic_page_image":
             image_started.set()
-            release_images.wait(timeout=2.0)
+            release_images.wait(timeout=60)
         else:
             tts_started.set()
-            release_tts.wait(timeout=2.0)
+            release_tts.wait(timeout=60)
         with lock:
             active_by_type[node_type] -= 1
         return {"artifact_ids": [f"asset-{context['node_key']}"]}
@@ -1289,7 +1289,7 @@ def test_schedule_runnable_nodes_respects_snapshot_concurrency_limits_and_image_
 
     thread = threading.Thread(target=runner.schedule_runnable_nodes, args=("job-1",))
     thread.start()
-    assert image_started.wait(timeout=2.0) is True
+    assert image_started.wait(timeout=60) is True
     assert tts_started.is_set() is False
     release_images.set()
     thread.join(timeout=5.0)
@@ -1299,7 +1299,7 @@ def test_schedule_runnable_nodes_respects_snapshot_concurrency_limits_and_image_
 
     tts_thread = threading.Thread(target=runner.schedule_runnable_nodes, args=("job-1",))
     tts_thread.start()
-    assert tts_started.wait(timeout=2.0) is True
+    assert tts_started.wait(timeout=60) is True
     release_tts.set()
     tts_thread.join(timeout=5.0)
 

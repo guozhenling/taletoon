@@ -235,6 +235,30 @@ def _delivery_set_sources(
     return rows
 
 
+@dataclass(frozen=True)
+class _DeliveryNaming:
+    """File-name conventions shared by every artifact in one delivery package."""
+
+    project: Any
+    directory: Path
+    source_title: str
+    sequence: int
+
+    @property
+    def chinese_base(self) -> str:
+        return f"{_safe_name(self.source_title, 'fairy-tale')}__第{self.sequence:02d}次制作"
+
+    def chinese_episode_prefix(self, episode: int) -> str:
+        return f"{self.chinese_base}__第{episode:02d}集__"
+
+    def english_episode_prefix(self, episode: int) -> str:
+        english_title = _safe_name(
+            english_story_title(str((self.project.story_brief or {}).get("source_title_en") or self.source_title)),
+            "fairy-tale",
+        )
+        return f"{english_title}__Production_{self.sequence:02d}__Episode_{episode:02d}__"
+
+
 def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage:
     project = session.query(PicturebookProject).filter_by(project_id=project_id).one_or_none()
     if project is None:
@@ -247,11 +271,13 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
     )
     source_title = str((project.story_brief or {}).get("source_title_zh") or project.title or "童话")
     source_title = source_title.replace("童话漫画-", "", 1)
-    chapter_context = _chapter_delivery_context(project)
+    # Raises for an unknown Odyssey chapter key, before anything is written.
+    _chapter_delivery_context(project)
     sequence = max(1, sum(1 for variant in variants if variant.language == "en"))
     date_text = (project.created_at.date() if project.created_at else None) or __import__("datetime").date.today()
     root = get_picturebook_output_root().resolve() / "deliveries"
     directory = root / f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__{date_text.isoformat()}"
+    naming = _DeliveryNaming(project, directory, source_title, sequence)
     manifest: dict[str, Any] = {
         "project_id": project_id,
         "directory": str(directory),
@@ -259,144 +285,140 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
         "zip_ready": True,
     }
     directory.mkdir(parents=True, exist_ok=True)
-    pair = _matched_delivery_pair(variants)
-    if pair is not None:
-        english_variant, chinese_variant = pair
-        chapter_context = _variant_chapter_context(project, english_variant, session=session)
-        bilingual_variant = next(
-            (
-                item
-                for item in variants
-                if item.language == "en"
-                and str((item.asset_reuse_policy_json or {}).get("intro_language") or "") == "zh"
-            ),
-            None,
-        )
-        source_rows = (
-            _delivery_set_sources(english_variant, chinese_variant, bilingual_variant)
-            if bilingual_variant is not None
-            else []
-        )
-        if source_rows:
-            entries: list[dict[str, Any]] = []
-            for row in source_rows:
-                episode = row["episode_no"]
-                chinese_prefix = (
-                    f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__第{episode:02d}集__"
-                )
-                if chapter_context:
-                    chinese_prefix = _chapter_stem(chapter_context, "中文", "mp4") + "__"
-                english_title = _safe_name(
-                    english_story_title(str((project.story_brief or {}).get("source_title_en") or source_title)),
-                    "fairy-tale",
-                )
-                english_prefix = f"{english_title}__Production_{sequence:02d}__Episode_{episode:02d}__"
-                if chapter_context:
-                    english_prefix = _chapter_stem(chapter_context, "English", "mp4") + "__"
-                names = {
-                    "english_video": directory / "English" / f"{english_prefix}EN_No_Subtitles.mp4",
-                    "chinese_video": directory / "中文" / f"{chinese_prefix}中文无字幕.mp4",
-                    "chinese_captioned_video": directory / "中文" / f"{chinese_prefix}中文字幕.mp4",
-                    "english_subtitle": directory / "English" / f"{english_prefix}EN_Subtitles.srt",
-                    "chinese_subtitle": directory / "中文" / f"{chinese_prefix}中文字幕.srt",
-                }
-                if bilingual_variant is not None:
-                    names["english_bilingual_video"] = directory / "English" / f"{english_prefix}中文片头英文正文.mp4"
-                    names["english_bilingual_captioned_video"] = (
-                        directory / "English" / f"{english_prefix}中文片头英文正文__中英字幕.mp4"
-                    )
-                    names["english_bilingual_subtitle"] = directory / "English" / f"{english_prefix}中英双语字幕.srt"
-                artifacts: dict[str, str] = {}
-                for key, target in names.items():
-                    source = row["sources"].get(key)
-                    if source is not None:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(source, target)
-                        artifacts[key] = str(target)
-                entries.append({"episode_no": episode, "ready": bool(row["ready"]), "artifacts": artifacts})
-            ready = bool(entries) and all(entry["ready"] for entry in entries)
-            manifest["delivery_set"] = {"ready": ready, "episodes": entries}
-            manifest["zip_ready"] = ready
-            manifest["languages"] = {"en": {"ready": ready, "episodes": []}, "zh": {"ready": ready, "episodes": []}}
-            if bilingual_variant is not None:
-                manifest["languages"]["en_bilingual"] = {"ready": ready, "episodes": []}
-            portrait = next(
-                (
-                    asset
-                    for asset in session.query(PicturebookAsset)
-                    .filter_by(project_id=project_id)
-                    .order_by(PicturebookAsset.id.desc())
-                    .all()
-                    if (asset.asset_metadata or {}).get("cover_kind") == "portrait_platform"
-                    and Path(asset.path).is_file()
-                ),
-                None,
-            )
-            if portrait is not None:
-                try:
-                    with Image.open(portrait.path) as image:
-                        valid = image.size == (1080, 1920) and Path(portrait.path).suffix.lower() in {".jpg", ".jpeg"}
-                except (OSError, ValueError):
-                    valid = False
-                if valid:
-                    cover_name = f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__竖版封面.jpg"
-                    if chapter_context:
-                        cover_name = _chapter_stem(chapter_context, "中文", "jpg") + "__竖版封面.jpg"
-                    target = directory / "封面" / cover_name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(portrait.path, target)
-                    manifest["languages"]["zh"]["cover"] = str(target)
-                    manifest["delivery_set"]["cover"] = str(target)
-            if bilingual_variant is not None and not manifest["delivery_set"].get("cover"):
-                manifest["delivery_set"]["ready"] = False
-                manifest["zip_ready"] = False
-            return DeliveryPackage(project_id=project_id, directory=directory, manifest=manifest)
+    delivery_set = _bilingual_delivery_set(session, project, variants, naming, manifest)
+    if delivery_set is not None:
+        return delivery_set
+
+    language_chapter_context = None
     for language, label in (("zh", "中文"), ("en", "English")):
         variant = next((item for item in variants if item.language == language), None)
         language_chapter_context = (
             _variant_chapter_context(project, variant, session=session) if variant is not None else None
         )
-        language_dir = directory / label
-        language_rows = _episode_files(session, project_id, variant) if variant else []
-        entries = []
-        for row in language_rows:
-            episode = row["episode_no"]
-            prefix = f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__第{episode:02d}集__"
-            if language_chapter_context:
-                prefix = (
-                    _chapter_stem(language_chapter_context, "中文" if language == "zh" else "English", "mp4") + "__"
-                )
-            if language == "zh":
-                video_name, subtitle_name = prefix + "中文.mp4", prefix + "中文字幕.srt"
-            else:
-                english = _safe_name(
-                    english_story_title(str((project.story_brief or {}).get("source_title_en") or source_title)),
-                    "fairy-tale",
-                )
-                prefix = f"{english}__Production_{sequence:02d}__Episode_{episode:02d}__"
-                video_name, subtitle_name = prefix + "EN.mp4", prefix + "EN_Subtitles.srt"
-            item = {
-                "episode_no": episode,
-                "ready": bool(row["ready"]),
-                "video": None,
-                "subtitle": None,
-                "page_turn": dict(row.get("page_turn") or {}),
-            }
-            if row["ready"]:
-                language_dir.mkdir(parents=True, exist_ok=True)
-                video_target, subtitle_target = language_dir / video_name, language_dir / subtitle_name
-                shutil.copy2(row["video"], video_target)
-                shutil.copy2(row["subtitle"], subtitle_target)
-                item["video"], item["subtitle"] = str(video_target), str(subtitle_target)
-            entries.append(item)
-        if not entries:
+        entries = _copy_language_episodes(session, naming, language, label, variant, language_chapter_context)
+        language_ready = bool(entries) and all(item["ready"] for item in entries)
+        if not language_ready:
             manifest["zip_ready"] = False
-        if entries and not all(item["ready"] for item in entries):
-            manifest["zip_ready"] = False
-        manifest["languages"][language] = {
-            "ready": bool(entries) and all(item["ready"] for item in entries),
-            "episodes": entries,
+        manifest["languages"][language] = {"ready": language_ready, "episodes": entries}
+    # Historical behaviour: the cover name follows the chapter context of the
+    # last language processed (English).
+    cover = _copy_portrait_cover(session, project_id, naming, language_chapter_context)
+    if cover is not None:
+        manifest["languages"]["zh"]["cover"] = cover
+    return DeliveryPackage(project_id=project_id, directory=directory, manifest=manifest)
+
+
+def _bilingual_delivery_set(session, project, variants, naming: _DeliveryNaming, manifest: dict[str, Any]):
+    """Package a matched English/Chinese pair (plus bilingual cut) as one delivery set, if available."""
+    pair = _matched_delivery_pair(variants)
+    if pair is None:
+        return None
+    english_variant, chinese_variant = pair
+    chapter_context = _variant_chapter_context(project, english_variant, session=session)
+    bilingual_variant = next(
+        (
+            item
+            for item in variants
+            if item.language == "en" and str((item.asset_reuse_policy_json or {}).get("intro_language") or "") == "zh"
+        ),
+        None,
+    )
+    source_rows = (
+        _delivery_set_sources(english_variant, chinese_variant, bilingual_variant)
+        if bilingual_variant is not None
+        else []
+    )
+    if not source_rows:
+        return None
+    entries = [
+        _copy_delivery_set_episode(row, naming, chapter_context, bilingual=bilingual_variant is not None)
+        for row in source_rows
+    ]
+    ready = bool(entries) and all(entry["ready"] for entry in entries)
+    manifest["delivery_set"] = {"ready": ready, "episodes": entries}
+    manifest["zip_ready"] = ready
+    manifest["languages"] = {"en": {"ready": ready, "episodes": []}, "zh": {"ready": ready, "episodes": []}}
+    if bilingual_variant is not None:
+        manifest["languages"]["en_bilingual"] = {"ready": ready, "episodes": []}
+    cover = _copy_portrait_cover(session, project.project_id, naming, chapter_context)
+    if cover is not None:
+        manifest["languages"]["zh"]["cover"] = cover
+        manifest["delivery_set"]["cover"] = cover
+    if bilingual_variant is not None and not manifest["delivery_set"].get("cover"):
+        manifest["delivery_set"]["ready"] = False
+        manifest["zip_ready"] = False
+    return DeliveryPackage(project_id=project.project_id, directory=naming.directory, manifest=manifest)
+
+
+def _copy_delivery_set_episode(
+    row: dict[str, Any], naming: _DeliveryNaming, chapter_context, *, bilingual: bool
+) -> dict[str, Any]:
+    episode = row["episode_no"]
+    directory = naming.directory
+    chinese_prefix = naming.chinese_episode_prefix(episode)
+    english_prefix = naming.english_episode_prefix(episode)
+    if chapter_context:
+        chinese_prefix = _chapter_stem(chapter_context, "中文", "mp4") + "__"
+        english_prefix = _chapter_stem(chapter_context, "English", "mp4") + "__"
+    names = {
+        "english_video": directory / "English" / f"{english_prefix}EN_No_Subtitles.mp4",
+        "chinese_video": directory / "中文" / f"{chinese_prefix}中文无字幕.mp4",
+        "chinese_captioned_video": directory / "中文" / f"{chinese_prefix}中文字幕.mp4",
+        "english_subtitle": directory / "English" / f"{english_prefix}EN_Subtitles.srt",
+        "chinese_subtitle": directory / "中文" / f"{chinese_prefix}中文字幕.srt",
+    }
+    if bilingual:
+        names["english_bilingual_video"] = directory / "English" / f"{english_prefix}中文片头英文正文.mp4"
+        names["english_bilingual_captioned_video"] = (
+            directory / "English" / f"{english_prefix}中文片头英文正文__中英字幕.mp4"
+        )
+        names["english_bilingual_subtitle"] = directory / "English" / f"{english_prefix}中英双语字幕.srt"
+    artifacts: dict[str, str] = {}
+    for key, target in names.items():
+        source = row["sources"].get(key)
+        if source is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            artifacts[key] = str(target)
+    return {"episode_no": episode, "ready": bool(row["ready"]), "artifacts": artifacts}
+
+
+def _copy_language_episodes(
+    session, naming: _DeliveryNaming, language: str, label: str, variant, chapter_context
+) -> list[dict[str, Any]]:
+    language_dir = naming.directory / label
+    rows = _episode_files(session, naming.project.project_id, variant) if variant else []
+    entries = []
+    for row in rows:
+        episode = row["episode_no"]
+        if language == "zh":
+            prefix = naming.chinese_episode_prefix(episode)
+            if chapter_context:
+                prefix = _chapter_stem(chapter_context, "中文", "mp4") + "__"
+            video_name, subtitle_name = prefix + "中文.mp4", prefix + "中文字幕.srt"
+        else:
+            # English names never use the chapter stem (historical behaviour).
+            prefix = naming.english_episode_prefix(episode)
+            video_name, subtitle_name = prefix + "EN.mp4", prefix + "EN_Subtitles.srt"
+        item = {
+            "episode_no": episode,
+            "ready": bool(row["ready"]),
+            "video": None,
+            "subtitle": None,
+            "page_turn": dict(row.get("page_turn") or {}),
         }
+        if row["ready"]:
+            language_dir.mkdir(parents=True, exist_ok=True)
+            video_target, subtitle_target = language_dir / video_name, language_dir / subtitle_name
+            shutil.copy2(row["video"], video_target)
+            shutil.copy2(row["subtitle"], subtitle_target)
+            item["video"], item["subtitle"] = str(video_target), str(subtitle_target)
+        entries.append(item)
+    return entries
+
+
+def _copy_portrait_cover(session, project_id: str, naming: _DeliveryNaming, chapter_context) -> str | None:
+    """Copy the newest valid 1080x1920 JPEG platform cover into the package; return its path."""
     portrait = next(
         (
             asset
@@ -408,21 +430,22 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
         ),
         None,
     )
-    if portrait is not None:
-        try:
-            with Image.open(portrait.path) as image:
-                valid = image.size == (1080, 1920) and Path(portrait.path).suffix.lower() in {".jpg", ".jpeg"}
-        except (OSError, ValueError):
-            valid = False
-        if valid:
-            cover_name = f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__竖版封面.jpg"
-            if language_chapter_context:
-                cover_name = _chapter_stem(language_chapter_context, "中文", "jpg") + "__竖版封面.jpg"
-            target = directory / "封面" / cover_name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(portrait.path, target)
-            manifest["languages"]["zh"]["cover"] = str(target)
-    return DeliveryPackage(project_id=project_id, directory=directory, manifest=manifest)
+    if portrait is None:
+        return None
+    try:
+        with Image.open(portrait.path) as image:
+            valid = image.size == (1080, 1920) and Path(portrait.path).suffix.lower() in {".jpg", ".jpeg"}
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        return None
+    cover_name = f"{naming.chinese_base}__竖版封面.jpg"
+    if chapter_context:
+        cover_name = _chapter_stem(chapter_context, "中文", "jpg") + "__竖版封面.jpg"
+    target = naming.directory / "封面" / cover_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(portrait.path, target)
+    return str(target)
 
 
 def get_delivery_file(package: DeliveryPackage, language: str, kind: str, episode_no: int = 1) -> Path:

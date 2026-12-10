@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 import hashlib
 import inspect
 from io import BytesIO
 import json
 import re
+from typing import Any
 from uuid import uuid4
 
 from PIL import Image, ImageDraw
@@ -634,6 +636,45 @@ def _comic_image_error_message(exc: Exception) -> str:
     return message
 
 
+@dataclass(frozen=True)
+class _ComicImageRun:
+    project_id: str
+    adaptation_id: str
+    visual_version_id: str
+    episode_id: str
+    visual: Any
+    total_pages: int
+
+    def page_path(self, page: Any, name: str) -> str:
+        return f"comic-v{self.visual.version_no}/episodes/{self.episode_id}/pages/{page.comic_page_id}/{name}"
+
+
+@dataclass
+class _PreparedComicPage:
+    contract: Any
+    provider_base_url: str
+    provider_model: str
+    prompt: str
+    references: list[dict]
+    reference_sheet_path: str
+    reference_hash: str
+
+
+@dataclass
+class _ComicImageResponse:
+    raw_image: bytes
+    reference_mode: str
+    reference_fallback_reason: str | None
+
+
+@dataclass
+class _ReferenceMode:
+    """Which reference strategy produced the image. Deliberately kept across retry attempts."""
+
+    mode: str = "image_text_reference_sheet_v1"
+    fallback_reason: str | None = None
+
+
 def generate_comic_page_images(
     session,
     *,
@@ -659,22 +700,7 @@ def generate_comic_page_images(
     if visual is None:
         raise ValueError("角色视觉版本未确认")
     wanted = set(comic_page_ids or [])
-    if wanted:
-        pages = session.scalars(
-            select(FairyTaleComicPage)
-            .where(
-                FairyTaleComicPage.episode_id == episode_id,
-                FairyTaleComicPage.visual_version_id == visual_version_id,
-                FairyTaleComicPage.comic_page_id.in_(wanted),
-            )
-            .order_by(FairyTaleComicPage.page_no)
-        ).all()
-    else:
-        pages = list_canonical_comic_pages(
-            session,
-            episode_id=episode_id,
-            visual_version_id=visual_version_id,
-        )
+    pages = _select_comic_pages(session, episode_id=episode_id, visual_version_id=visual_version_id, wanted=wanted)
     result = {
         "generated": 0,
         "skipped": 0,
@@ -684,7 +710,7 @@ def generate_comic_page_images(
         "legacy_unverified_pages": [],
     }
     provider = provider or _default_image_provider_with_reference
-    total_pages = len(pages)
+    run = _ComicImageRun(project_id, adaptation_id, visual_version_id, episode_id, visual, len(pages))
     for page in pages:
         if wanted and page.comic_page_id not in wanted:
             continue
@@ -693,318 +719,362 @@ def generate_comic_page_images(
         if not regenerate and _legacy_page_image_asset(session, project_id=project_id, page=page):
             result["skipped"] += 1
             result["legacy_unverified_pages"].append(page.comic_page_id)
-            if progress:
-                progress(
-                    "planning_segments",
-                    "info",
-                    f"第 {page.page_no}/{total_pages} 页已跳过：复用历史未审计图片",
-                    {"page_no": page.page_no, "page_id": page.comic_page_id, "status": "skipped"},
-                )
+            _report(
+                progress,
+                "info",
+                f"第 {page.page_no}/{run.total_pages} 页已跳过：复用历史未审计图片",
+                page,
+                status="skipped",
+            )
             continue
         try:
-            _validate_page_character_contract(session, page)
-            image_settings = session.scalar(select(ModelSetting).where(ModelSetting.model_type == "image"))
-            contract = resolve_comic_canvas_contract(page, image_settings)
-            provider_base_url = str(getattr(image_settings, "base_url", "") or "")
-            provider_model = str(getattr(image_settings, "model_name", "") or "")
-            prompt, references = _prompt(session, page, visual, project_id=project_id)
-            page.reference_asset_ids_json = _reference_asset_ids(references)
-            reference_sheet_path, reference_hash = _reference_sheet_asset(
-                session,
-                project_id=project_id,
-                visual=visual,
-                references=references,
+            asset = _generate_one_comic_page(
+                session, run, page, regenerate=regenerate, provider=provider, progress=progress
             )
-            if contract:
-                page.visual_audit_json = {
-                    "status": "pending",
-                    "code": "",
-                    "canvas_contract": {
-                        "requested_size": contract.requested_size,
-                        "expected_aspect_ratio": contract.expected_aspect_ratio,
-                        "render_size": list(contract.render_size),
-                        "fit_strategy": contract.fit_strategy,
-                        "mismatch_policy": contract.mismatch_policy,
-                        "provider_profile_id": contract.provider_profile_id,
-                    },
-                    "reference_set_hash": reference_hash,
-                }
-            prompt_path = write_project_file(
-                project_id,
-                f"comic-v{visual.version_no}/episodes/{episode_id}/pages/{page.comic_page_id}/prompt.json",
-                prompt.encode("utf-8"),
-            )
-            prompt_asset = create_picturebook_asset(
-                session,
-                project_id=project_id,
-                asset_type=AssetType.MANIFEST,
-                path=str(prompt_path.path),
-                mime_type="application/json",
-                provider="prompt_builder",
-                prompt=prompt,
-                metadata={
-                    "adaptation_id": adaptation_id,
-                    "visual_version_id": visual_version_id,
-                    "comic_page_id": page.comic_page_id,
-                    "episode_id": episode_id,
-                    "asset_role": "image_prompt",
-                },
-            )
-            page.prompt_asset_id = prompt_asset.asset_id
-            existing = latest_comic_asset(
-                session,
-                project_id=project_id,
-                asset_type=AssetType.IMAGE.value,
-                adaptation_id=adaptation_id,
-                visual_version_id=visual_version_id,
-                comic_page_id=page.comic_page_id,
-            )
-            if (
-                existing
-                and not regenerate
-                and _asset_has_current_reference_metadata(existing, references)
-                and _asset_has_current_canvas(existing, page)
-            ):
+            if asset is None:
                 result["skipped"] += 1
                 continue
-            # Persist prompt/page metadata before waiting on the external image
-            # provider. Holding SQLite's write transaction across a slow provider
-            # call blocks unrelated writes, including model-settings updates.
-            session.commit()
-            reference_image_paths = [str(item["path"]) for item in references if item.get("path")]
-            raw_image = None
-            last_error: Exception | None = None
-            reference_mode = "image_text_reference_sheet_v1"
-            reference_fallback_reason: str | None = None
-            for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
-                if progress:
-                    progress(
-                        "planning_segments",
-                        "info",
-                        (
-                            f"正在生成第 {page.page_no}/{total_pages} 页漫画图片，"
-                            f"第 {attempt}/{PICTUREBOOK_IMAGE_MAX_ATTEMPTS} 次尝试，单张超时 600s"
-                        ),
-                        {
-                            "page_no": page.page_no,
-                            "page_id": page.comic_page_id,
-                            "attempt": attempt,
-                            "max_attempts": PICTUREBOOK_IMAGE_MAX_ATTEMPTS,
-                            "status": "generating",
-                        },
-                    )
-                try:
-                    try:
-                        raw_image = _call_provider(
-                            provider,
-                            prompt,
-                            reference_image_path=reference_sheet_path,
-                            reference_image_paths=reference_image_paths,
-                            size=contract.requested_size if contract else None,
-                            base_url=provider_base_url,
-                            model=provider_model,
-                        )
-                    except Exception as exc:
-                        if _is_content_policy_violation(exc):
-                            reference_mode = "policy_safe_text_v1"
-                            reference_fallback_reason = str(exc)
-                            raw_image = _call_provider(
-                                provider,
-                                _policy_safe_page_prompt(prompt),
-                                reference_image_path="",
-                                reference_image_paths=[],
-                                size=contract.requested_size if contract else None,
-                                base_url=provider_base_url,
-                                model=provider_model,
-                            )
-                        elif _is_unsupported_image_tool_choice(exc):
-                            reference_mode = "textual_reference_fallback_v1"
-                            reference_fallback_reason = str(exc)
-                            try:
-                                raw_image = _call_provider(
-                                    provider,
-                                    _text_reference_fallback_prompt(prompt),
-                                    reference_image_path="",
-                                    size=contract.requested_size if contract else None,
-                                    base_url=provider_base_url,
-                                    model=provider_model,
-                                )
-                            except Exception as fallback_exc:
-                                if _is_unsupported_image_tool_choice(fallback_exc):
-                                    raise RuntimeError(
-                                        _unsupported_gateway_message(exc, fallback_exc)
-                                    ) from fallback_exc
-                                raise
-                        else:
-                            raise
-                    break
-                except Exception as exc:
-                    last_error = exc
-                    if attempt < PICTUREBOOK_IMAGE_MAX_ATTEMPTS and _is_retryable_image_error(exc):
-                        continue
-                    raise ComicImageProviderError(_redact_provider_error(exc)) from exc
-            if raw_image is None:
-                raise ComicImageProviderError(_redact_provider_error(last_error or RuntimeError("图片生成返回空结果")))
-            target_size = _comic_page_target_size(page)
-            if contract:
-                attempt_id = uuid4().hex
-                audit = audit_raw_comic_image(raw_image, contract)
-                try:
-                    raw_stored = write_project_file(
-                        project_id,
-                        f"comic-v{visual.version_no}/episodes/{episode_id}/pages/{page.comic_page_id}/raw/{attempt_id}.png",
-                        raw_image,
-                    )
-                except (OSError, ValueError) as exc:
-                    raise ComicImageContractError("image_raw_asset_write_failed") from exc
-                raw_metadata = comic_image_audit_metadata(
-                    adaptation_id=adaptation_id,
-                    visual_version_id=visual_version_id,
-                    comic_page_id=page.comic_page_id,
-                    episode_id=episode_id,
-                    asset_role=AssetType.RAW_IMAGE.value,
-                    requested_size=contract.requested_size,
-                    actual_size=audit["actual_size"],
-                    render_size=list(contract.render_size),
-                    expected_aspect_ratio=contract.expected_aspect_ratio,
-                    fit_strategy=contract.fit_strategy,
-                    audit_status=audit["audit_status"],
-                    audit_code=audit["audit_code"],
-                    provider_reference_asset_ids=_reference_asset_ids(references),
-                    reference_set_hash=reference_hash,
-                    prompt_asset_id=page.prompt_asset_id,
-                    provider_profile_id=contract.provider_profile_id,
-                    reference_mode=reference_mode,
-                    reference_asset_ids=_reference_asset_ids(references),
-                    reference_sheet_path=reference_sheet_path,
-                )
-                raw_metadata["aspect_ratio_error"] = audit.get("aspect_ratio_error", 0)
-                raw_metadata["aspect_ratio_normalized"] = audit.get("aspect_ratio_normalized", False)
-                if reference_fallback_reason:
-                    raw_metadata["reference_fallback_reason"] = _redact_provider_error(
-                        RuntimeError(reference_fallback_reason)
-                    )
-                create_picturebook_asset(
-                    session,
-                    project_id=project_id,
-                    asset_type=AssetType.RAW_IMAGE,
-                    path=str(raw_stored.path),
-                    mime_type="image/png",
-                    provider="image_provider",
-                    prompt=prompt,
-                    metadata=raw_metadata,
-                )
-                page.visual_audit_json = {
-                    **(page.visual_audit_json or {}),
-                    "status": audit["audit_status"],
-                    "code": audit["audit_code"],
-                    "actual_size": audit["actual_size"],
-                    "aspect_ratio_error": audit.get("aspect_ratio_error", 0),
-                    "aspect_ratio_normalized": audit.get("aspect_ratio_normalized", False),
-                }
-                if audit["audit_status"] != "passed":
-                    raise ComicImageContractError(str(audit["audit_code"]))
-                image = resize_comic_image_without_crop(raw_image, contract)
-                stored = write_project_file(
-                    project_id,
-                    f"comic-v{visual.version_no}/episodes/{episode_id}/pages/{page.comic_page_id}/rendered/{attempt_id}.png",
-                    image,
-                )
-            else:
-                image = normalize_picturebook_frame(raw_image, target_size=target_size)
-                stored = write_project_file(
-                    project_id,
-                    f"comic-v{visual.version_no}/episodes/{episode_id}/pages/{page.comic_page_id}/image.png",
-                    image,
-                )
-            metadata = comic_image_audit_metadata(
-                adaptation_id=adaptation_id,
-                visual_version_id=visual_version_id,
-                comic_page_id=page.comic_page_id,
-                episode_id=episode_id,
-                asset_role=AssetType.IMAGE.value,
-                requested_size=contract.requested_size if contract else "",
-                actual_size=audit["actual_size"] if contract else list(target_size),
-                render_size=list(target_size),
-                expected_aspect_ratio=contract.expected_aspect_ratio if contract else "",
-                fit_strategy=contract.fit_strategy if contract else "legacy_normalize",
-                audit_status="passed",
-                provider_reference_asset_ids=_reference_asset_ids(references),
-                reference_set_hash=reference_hash,
-                prompt_asset_id=page.prompt_asset_id,
-                provider_profile_id=contract.provider_profile_id if contract else "",
-                quality_status="pending",
-                reference_mode=reference_mode,
-                reference_asset_ids=_reference_asset_ids(references),
-                reference_sheet_path=reference_sheet_path,
-            )
-            metadata["layout_template"] = page.layout_template
-            metadata["canvas_aspect_ratio"] = "16:9" if target_size == _COMIC_LANDSCAPE_SIZE else "9:16"
-            metadata["panel_aspect_ratio"] = page.panel_aspect_ratio or metadata["canvas_aspect_ratio"]
-            metadata["image_width"] = target_size[0]
-            metadata["image_height"] = target_size[1]
-            metadata["prompt_asset_id"] = page.prompt_asset_id
-            if contract:
-                metadata["aspect_ratio_error"] = audit.get("aspect_ratio_error", 0)
-                metadata["aspect_ratio_normalized"] = audit.get("aspect_ratio_normalized", False)
-            if reference_fallback_reason:
-                metadata["reference_fallback_reason"] = _redact_provider_error(RuntimeError(reference_fallback_reason))
-            asset = create_picturebook_asset(
-                session,
-                project_id=project_id,
-                asset_type=AssetType.IMAGE,
-                path=str(stored.path),
-                mime_type="image/png",
-                provider="image_provider",
-                prompt=prompt,
-                metadata=metadata,
-            )
             page.image_asset_id = asset.asset_id
             result["generated"] += 1
             result["asset_ids"].append(asset.asset_id)
             # Release the asset write lock before starting the next page.
             session.commit()
-            if progress:
-                progress(
-                    "planning_segments",
-                    "info",
-                    f"第 {page.page_no}/{total_pages} 页漫画图片生成完成",
-                    {"page_no": page.page_no, "page_id": page.comic_page_id, "status": "generated"},
-                )
+            _report(
+                progress, "info", f"第 {page.page_no}/{run.total_pages} 页漫画图片生成完成", page, status="generated"
+            )
         except Exception as exc:
-            code = getattr(
-                exc,
-                "code",
-                "image_provider_error" if isinstance(exc, ComicImageProviderError) else "image_generation_failed",
-            )
-            if isinstance(exc, ComicImageProviderError):
-                page.visual_audit_json = {
-                    **(page.visual_audit_json or {}),
-                    "status": "failed",
-                    "code": code,
-                    "provider_error": _redact_provider_error(exc),
-                }
-            elif isinstance(exc, ComicImageContractError):
-                page.visual_audit_json = {
-                    **(page.visual_audit_json or {}),
-                    "status": "failed",
-                    "code": code,
-                }
-            result["failed_pages"].append(page.page_no)
-            result["failed_page_details"].append(
-                {
-                    "comic_page_id": page.comic_page_id,
-                    "page_no": page.page_no,
-                    "code": code,
-                    "error": _comic_image_error_message(exc),
-                }
-            )
-            if progress:
-                progress(
-                    "planning_segments",
-                    "error",
-                    f"第 {page.page_no}/{total_pages} 页漫画图片失败：{_comic_image_error_message(exc)}",
-                    {"page_no": page.page_no, "page_id": page.comic_page_id, "status": "failed", "code": code},
-                )
+            _record_comic_page_failure(run, page, exc, result, progress)
     session.flush()
     return result
+
+
+def _select_comic_pages(session, *, episode_id: str, visual_version_id: str, wanted: set[str]) -> list:
+    if not wanted:
+        return list_canonical_comic_pages(session, episode_id=episode_id, visual_version_id=visual_version_id)
+    return session.scalars(
+        select(FairyTaleComicPage)
+        .where(
+            FairyTaleComicPage.episode_id == episode_id,
+            FairyTaleComicPage.visual_version_id == visual_version_id,
+            FairyTaleComicPage.comic_page_id.in_(wanted),
+        )
+        .order_by(FairyTaleComicPage.page_no)
+    ).all()
+
+
+def _report(progress, level: str, message: str, page, **details) -> None:
+    if progress:
+        progress(
+            "planning_segments",
+            level,
+            message,
+            {"page_no": page.page_no, "page_id": page.comic_page_id, **details},
+        )
+
+
+def _generate_one_comic_page(session, run: _ComicImageRun, page, *, regenerate: bool, provider, progress):
+    """Generate, audit and store one page image. Returns the new asset, or ``None`` when an up-to-date one exists."""
+    _validate_page_character_contract(session, page)
+    prepared = _prepare_comic_page_prompt(session, run, page)
+    existing = latest_comic_asset(
+        session,
+        project_id=run.project_id,
+        asset_type=AssetType.IMAGE.value,
+        adaptation_id=run.adaptation_id,
+        visual_version_id=run.visual_version_id,
+        comic_page_id=page.comic_page_id,
+    )
+    if (
+        existing
+        and not regenerate
+        and _asset_has_current_reference_metadata(existing, prepared.references)
+        and _asset_has_current_canvas(existing, page)
+    ):
+        return None
+    # Persist prompt/page metadata before waiting on the external image
+    # provider. Holding SQLite's write transaction across a slow provider
+    # call blocks unrelated writes, including model-settings updates.
+    session.commit()
+    response = _request_comic_page_image(provider, prepared, run, page, progress)
+    return _store_comic_page_image(session, run, page, prepared, response)
+
+
+def _prepare_comic_page_prompt(session, run: _ComicImageRun, page) -> _PreparedComicPage:
+    """Resolve the canvas contract and references, and persist the prompt as a manifest asset."""
+    image_settings = session.scalar(select(ModelSetting).where(ModelSetting.model_type == "image"))
+    contract = resolve_comic_canvas_contract(page, image_settings)
+    prompt, references = _prompt(session, page, run.visual, project_id=run.project_id)
+    page.reference_asset_ids_json = _reference_asset_ids(references)
+    reference_sheet_path, reference_hash = _reference_sheet_asset(
+        session,
+        project_id=run.project_id,
+        visual=run.visual,
+        references=references,
+    )
+    if contract:
+        page.visual_audit_json = {
+            "status": "pending",
+            "code": "",
+            "canvas_contract": {
+                "requested_size": contract.requested_size,
+                "expected_aspect_ratio": contract.expected_aspect_ratio,
+                "render_size": list(contract.render_size),
+                "fit_strategy": contract.fit_strategy,
+                "mismatch_policy": contract.mismatch_policy,
+                "provider_profile_id": contract.provider_profile_id,
+            },
+            "reference_set_hash": reference_hash,
+        }
+    prompt_path = write_project_file(run.project_id, run.page_path(page, "prompt.json"), prompt.encode("utf-8"))
+    prompt_asset = create_picturebook_asset(
+        session,
+        project_id=run.project_id,
+        asset_type=AssetType.MANIFEST,
+        path=str(prompt_path.path),
+        mime_type="application/json",
+        provider="prompt_builder",
+        prompt=prompt,
+        metadata={
+            "adaptation_id": run.adaptation_id,
+            "visual_version_id": run.visual_version_id,
+            "comic_page_id": page.comic_page_id,
+            "episode_id": run.episode_id,
+            "asset_role": "image_prompt",
+        },
+    )
+    page.prompt_asset_id = prompt_asset.asset_id
+    return _PreparedComicPage(
+        contract=contract,
+        provider_base_url=str(getattr(image_settings, "base_url", "") or ""),
+        provider_model=str(getattr(image_settings, "model_name", "") or ""),
+        prompt=prompt,
+        references=references,
+        reference_sheet_path=reference_sheet_path,
+        reference_hash=reference_hash,
+    )
+
+
+def _request_comic_page_image(provider, prepared: _PreparedComicPage, run: _ComicImageRun, page, progress):
+    """Call the image provider with bounded retries on transient errors."""
+    last_error: Exception | None = None
+    raw_image = None
+    reference = _ReferenceMode()
+    for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
+        _report(
+            progress,
+            "info",
+            (
+                f"正在生成第 {page.page_no}/{run.total_pages} 页漫画图片，"
+                f"第 {attempt}/{PICTUREBOOK_IMAGE_MAX_ATTEMPTS} 次尝试，单张超时 600s"
+            ),
+            page,
+            attempt=attempt,
+            max_attempts=PICTUREBOOK_IMAGE_MAX_ATTEMPTS,
+            status="generating",
+        )
+        try:
+            raw_image = _call_provider_with_fallbacks(provider, prepared, reference)
+            break
+        except Exception as exc:
+            last_error = exc
+            if attempt < PICTUREBOOK_IMAGE_MAX_ATTEMPTS and _is_retryable_image_error(exc):
+                continue
+            raise ComicImageProviderError(_redact_provider_error(exc)) from exc
+    if raw_image is None:
+        raise ComicImageProviderError(_redact_provider_error(last_error or RuntimeError("图片生成返回空结果")))
+    return _ComicImageResponse(raw_image, reference.mode, reference.fallback_reason)
+
+
+def _call_provider_with_fallbacks(provider, prepared: _PreparedComicPage, reference: _ReferenceMode):
+    """Reference-sheet request first; degrade to a policy-safe or text-only prompt when the provider demands it."""
+    size = prepared.contract.requested_size if prepared.contract else None
+    common = {"size": size, "base_url": prepared.provider_base_url, "model": prepared.provider_model}
+    reference_image_paths = [str(item["path"]) for item in prepared.references if item.get("path")]
+    try:
+        return _call_provider(
+            provider,
+            prepared.prompt,
+            reference_image_path=prepared.reference_sheet_path,
+            reference_image_paths=reference_image_paths,
+            **common,
+        )
+    except Exception as exc:
+        if _is_content_policy_violation(exc):
+            reference.mode = "policy_safe_text_v1"
+            reference.fallback_reason = str(exc)
+            return _call_provider(
+                provider,
+                _policy_safe_page_prompt(prepared.prompt),
+                reference_image_path="",
+                reference_image_paths=[],
+                **common,
+            )
+        if not _is_unsupported_image_tool_choice(exc):
+            raise
+        reference.mode = "textual_reference_fallback_v1"
+        reference.fallback_reason = str(exc)
+        try:
+            return _call_provider(
+                provider,
+                _text_reference_fallback_prompt(prepared.prompt),
+                reference_image_path="",
+                **common,
+            )
+        except Exception as fallback_exc:
+            if _is_unsupported_image_tool_choice(fallback_exc):
+                raise RuntimeError(_unsupported_gateway_message(exc, fallback_exc)) from fallback_exc
+            raise
+
+
+def _image_metadata(run: _ComicImageRun, page, prepared: _PreparedComicPage, response: _ComicImageResponse, **fields):
+    return comic_image_audit_metadata(
+        adaptation_id=run.adaptation_id,
+        visual_version_id=run.visual_version_id,
+        comic_page_id=page.comic_page_id,
+        episode_id=run.episode_id,
+        provider_reference_asset_ids=_reference_asset_ids(prepared.references),
+        reference_set_hash=prepared.reference_hash,
+        prompt_asset_id=page.prompt_asset_id,
+        reference_mode=response.reference_mode,
+        reference_asset_ids=_reference_asset_ids(prepared.references),
+        reference_sheet_path=prepared.reference_sheet_path,
+        **fields,
+    )
+
+
+def _store_audited_raw_image(session, run, page, prepared, response, attempt_id: str) -> dict:
+    """Persist the provider's raw image with its canvas audit; raise if the audit failed."""
+    contract = prepared.contract
+    audit = audit_raw_comic_image(response.raw_image, contract)
+    try:
+        raw_stored = write_project_file(
+            run.project_id, run.page_path(page, f"raw/{attempt_id}.png"), response.raw_image
+        )
+    except (OSError, ValueError) as exc:
+        raise ComicImageContractError("image_raw_asset_write_failed") from exc
+    raw_metadata = _image_metadata(
+        run,
+        page,
+        prepared,
+        response,
+        asset_role=AssetType.RAW_IMAGE.value,
+        requested_size=contract.requested_size,
+        actual_size=audit["actual_size"],
+        render_size=list(contract.render_size),
+        expected_aspect_ratio=contract.expected_aspect_ratio,
+        fit_strategy=contract.fit_strategy,
+        audit_status=audit["audit_status"],
+        audit_code=audit["audit_code"],
+        provider_profile_id=contract.provider_profile_id,
+    )
+    raw_metadata["aspect_ratio_error"] = audit.get("aspect_ratio_error", 0)
+    raw_metadata["aspect_ratio_normalized"] = audit.get("aspect_ratio_normalized", False)
+    if response.reference_fallback_reason:
+        raw_metadata["reference_fallback_reason"] = _redact_provider_error(
+            RuntimeError(response.reference_fallback_reason)
+        )
+    create_picturebook_asset(
+        session,
+        project_id=run.project_id,
+        asset_type=AssetType.RAW_IMAGE,
+        path=str(raw_stored.path),
+        mime_type="image/png",
+        provider="image_provider",
+        prompt=prepared.prompt,
+        metadata=raw_metadata,
+    )
+    page.visual_audit_json = {
+        **(page.visual_audit_json or {}),
+        "status": audit["audit_status"],
+        "code": audit["audit_code"],
+        "actual_size": audit["actual_size"],
+        "aspect_ratio_error": audit.get("aspect_ratio_error", 0),
+        "aspect_ratio_normalized": audit.get("aspect_ratio_normalized", False),
+    }
+    if audit["audit_status"] != "passed":
+        raise ComicImageContractError(str(audit["audit_code"]))
+    return audit
+
+
+def _store_comic_page_image(session, run: _ComicImageRun, page, prepared: _PreparedComicPage, response):
+    contract = prepared.contract
+    target_size = _comic_page_target_size(page)
+    audit: dict = {}
+    if contract:
+        attempt_id = uuid4().hex
+        audit = _store_audited_raw_image(session, run, page, prepared, response, attempt_id)
+        image = resize_comic_image_without_crop(response.raw_image, contract)
+        stored = write_project_file(run.project_id, run.page_path(page, f"rendered/{attempt_id}.png"), image)
+    else:
+        image = normalize_picturebook_frame(response.raw_image, target_size=target_size)
+        stored = write_project_file(run.project_id, run.page_path(page, "image.png"), image)
+    metadata = _image_metadata(
+        run,
+        page,
+        prepared,
+        response,
+        asset_role=AssetType.IMAGE.value,
+        requested_size=contract.requested_size if contract else "",
+        actual_size=audit["actual_size"] if contract else list(target_size),
+        render_size=list(target_size),
+        expected_aspect_ratio=contract.expected_aspect_ratio if contract else "",
+        fit_strategy=contract.fit_strategy if contract else "legacy_normalize",
+        audit_status="passed",
+        provider_profile_id=contract.provider_profile_id if contract else "",
+        quality_status="pending",
+    )
+    metadata["layout_template"] = page.layout_template
+    metadata["canvas_aspect_ratio"] = "16:9" if target_size == _COMIC_LANDSCAPE_SIZE else "9:16"
+    metadata["panel_aspect_ratio"] = page.panel_aspect_ratio or metadata["canvas_aspect_ratio"]
+    metadata["image_width"] = target_size[0]
+    metadata["image_height"] = target_size[1]
+    metadata["prompt_asset_id"] = page.prompt_asset_id
+    if contract:
+        metadata["aspect_ratio_error"] = audit.get("aspect_ratio_error", 0)
+        metadata["aspect_ratio_normalized"] = audit.get("aspect_ratio_normalized", False)
+    if response.reference_fallback_reason:
+        metadata["reference_fallback_reason"] = _redact_provider_error(RuntimeError(response.reference_fallback_reason))
+    return create_picturebook_asset(
+        session,
+        project_id=run.project_id,
+        asset_type=AssetType.IMAGE,
+        path=str(stored.path),
+        mime_type="image/png",
+        provider="image_provider",
+        prompt=prepared.prompt,
+        metadata=metadata,
+    )
+
+
+def _record_comic_page_failure(run: _ComicImageRun, page, exc: Exception, result: dict, progress) -> None:
+    code = getattr(
+        exc,
+        "code",
+        "image_provider_error" if isinstance(exc, ComicImageProviderError) else "image_generation_failed",
+    )
+    if isinstance(exc, ComicImageProviderError):
+        page.visual_audit_json = {
+            **(page.visual_audit_json or {}),
+            "status": "failed",
+            "code": code,
+            "provider_error": _redact_provider_error(exc),
+        }
+    elif isinstance(exc, ComicImageContractError):
+        page.visual_audit_json = {**(page.visual_audit_json or {}), "status": "failed", "code": code}
+    result["failed_pages"].append(page.page_no)
+    result["failed_page_details"].append(
+        {
+            "comic_page_id": page.comic_page_id,
+            "page_no": page.page_no,
+            "code": code,
+            "error": _comic_image_error_message(exc),
+        }
+    )
+    _report(
+        progress,
+        "error",
+        f"第 {page.page_no}/{run.total_pages} 页漫画图片失败：{_comic_image_error_message(exc)}",
+        page,
+        status="failed",
+        code=code,
+    )

@@ -285,6 +285,231 @@ def approved_canonical_character_ids(
     return {alias: canonical_id for alias, canonical_id in mappings.items() if canonical_id}
 
 
+def _field(obj: Any, field: str, default: Any) -> Any:
+    return obj.get(field, default) if isinstance(obj, dict) else getattr(obj, field, default)
+
+
+_EXITED_LIFECYCLE_STATES = {"absent", "dead", "transformed"}
+
+
+class _CharacterContractChecker:
+    """Resolves character aliases to canonical IDs and collects contract issues frame by frame."""
+
+    def __init__(
+        self,
+        canonical_character_ids: dict[str, str],
+        approved_scene_beats: list[Any] | None,
+        character_lifecycle_ledger: list[Any] | None,
+        story_beat_order: list[str] | None,
+        repair_missing_required_scene_actors: bool,
+    ) -> None:
+        self.canonical_by_alias: dict[str, str] = {}
+        for alias, character_id in canonical_character_ids.items():
+            character_text = str(character_id).strip()
+            if not character_text:
+                continue
+            for alias_key in _character_alias_keys(alias):
+                previous = self.canonical_by_alias.get(alias_key)
+                self.canonical_by_alias[alias_key] = character_text if previous in (None, character_text) else ""
+        self.approved_scene_beats = approved_scene_beats or []
+        self.approved_scene_ids = {
+            str(_field(scene, "beat_id", "")).strip()
+            for scene in self.approved_scene_beats
+            if str(_field(scene, "beat_id", "")).strip()
+        }
+        self.lifecycle_ledger = character_lifecycle_ledger or []
+        self.story_positions = {beat_id: index for index, beat_id in enumerate(story_beat_order or [])}
+        self.repair = repair_missing_required_scene_actors
+        self.issues: list[StoryboardCharacterContractIssue] = []
+
+    def _flag(self, frame_no: int, message: str, details: dict[str, Any] | None = None, *, code: str = "") -> None:
+        self.issues.append(
+            StoryboardCharacterContractIssue(
+                code=code or "character_contract_invalid",
+                message=message,
+                frame_no=frame_no,
+                **({"details": details} if details is not None else {}),
+            )
+        )
+
+    def normalize_ids(self, frame_no: int, field: str, raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            self._flag(frame_no, f"{field} 必须是角色 ID 列表")
+            return []
+        resolved: list[str] = []
+        for alias in sorted(str(item).strip() for item in raw):
+            character_id = next(
+                (self.canonical_by_alias.get(alias_key) for alias_key in _character_alias_keys(alias)),
+                None,
+            )
+            if not character_id:
+                self._flag(frame_no, f"未识别的角色别名: {alias or '<empty>'}", {"field": field, "alias": alias})
+                continue
+            if character_id in resolved:
+                self._flag(
+                    frame_no,
+                    f"{field} 包含重复的规范角色 ID: {character_id}",
+                    {"field": field, "character_id": character_id},
+                )
+                continue
+            resolved.append(character_id)
+        return resolved
+
+    def structured_actor_ids(self, frame_no: int, field: str, raw: Any) -> list[str]:
+        if not isinstance(raw, list):
+            self._flag(frame_no, f"{field} 必须是结构化角色列表")
+            return []
+        aliases: list[str] = []
+        for item in raw:
+            if not isinstance(item, dict) or not str(item.get("character_id", "")).strip():
+                self._flag(frame_no, f"{field} 中的角色必须有 character_id")
+                continue
+            aliases.append(str(item["character_id"]).strip())
+        return self.normalize_ids(frame_no, field, aliases)
+
+    def _scene_for(self, frame: Any) -> Any | None:
+        frame_beat_ids = {str(_field(frame, "narrative_beat_id", "")), str(_field(frame, "story_beat_id", ""))}
+        return next(
+            (item for item in self.approved_scene_beats if str(_field(item, "beat_id", "")) in frame_beat_ids),
+            None,
+        )
+
+    def _lifecycle_forbidden_aliases(self, frame: Any) -> list[str]:
+        """Characters that have exited the story before this frame's beat (and are not allowed back)."""
+        aliases: list[str] = []
+        frame_story_beat = str(_field(frame, "story_beat_id", ""))
+        frame_position = self.story_positions.get(frame_story_beat, -1)
+        for lifecycle in self.lifecycle_ledger:
+            if str(_field(lifecycle, "lifecycle_state", "")).casefold() not in _EXITED_LIFECYCLE_STATES:
+                continue
+            lifecycle_position = self.story_positions.get(str(_field(lifecycle, "beat_id", "")), -1)
+            allowed = {
+                str(beat_id).strip()
+                for beat_id in _field(lifecycle, "allowed_next_appearances", []) or []
+                if str(beat_id).strip()
+            }
+            if lifecycle_position >= 0 and frame_position > lifecycle_position and frame_story_beat not in allowed:
+                aliases.append(str(_field(lifecycle, "character_id", "")))
+        return aliases
+
+    @staticmethod
+    def _repaired_fields(frame: Any) -> set[str]:
+        quality_checks = _field(frame, "quality_checks", {}) or {}
+        if not isinstance(quality_checks, dict):
+            return set()
+        return {
+            str(field).strip()
+            for field in quality_checks.get("character_contract_fields_repaired", [])
+            if str(field).strip()
+        }
+
+    def _check_declarations(
+        self, frame_no: int, frame: Any, required: list[str], forbidden: list[str]
+    ) -> tuple[str, str]:
+        background_extras = str(_field(frame, "background_extras", "") or "").strip()
+        scene_role = str(_field(frame, "scene_role", "") or "").strip()
+        narrative_beat_id = str(_field(frame, "narrative_beat_id", "") or "").strip()
+        if self.approved_scene_ids and narrative_beat_id not in self.approved_scene_ids:
+            self._flag(
+                frame_no,
+                f"分镜引用了未审核的剧情场景: {narrative_beat_id or '<empty>'}",
+                {"narrative_beat_id": narrative_beat_id},
+            )
+        if not background_extras:
+            self._flag(frame_no, "background_extras 必须显式声明")
+        if not scene_role:
+            self._flag(frame_no, "scene_role 不能为空")
+        overlap = sorted(set(required) & set(forbidden))
+        if overlap:
+            self._flag(frame_no, "角色不能同时出现在 required 和 forbidden 列表中", {"character_ids": overlap})
+        return background_extras, scene_role
+
+    def check_frame(self, index: int, frame: Any) -> dict[str, Any]:
+        frame_no = int(_field(frame, "frame_no", index) or index)
+        required = self.normalize_ids(frame_no, "required_character_ids", _field(frame, "required_character_ids", []))
+        forbidden = self.normalize_ids(
+            frame_no, "forbidden_character_ids", _field(frame, "forbidden_character_ids", [])
+        )
+        named_actors = self.normalize_ids(frame_no, "named_actor_ids", _field(frame, "named_actor_ids", []))
+        on_screen = self.structured_actor_ids(
+            frame_no, "characters_on_screen", _field(frame, "characters_on_screen", [])
+        )
+        visible = self.normalize_ids(frame_no, "visible_characters", _field(frame, "visible_characters", []))
+        background_extras, scene_role = self._check_declarations(frame_no, frame, required, forbidden)
+
+        scene = self._scene_for(frame)
+        expected_aliases = list(_field(scene, "visible_characters", []) or []) if scene is not None else []
+        expected_forbidden_aliases = list(_field(scene, "forbidden_characters", []) or []) if scene is not None else []
+        expected_forbidden_aliases += self._lifecycle_forbidden_aliases(frame)
+        expected = self.normalize_ids(frame_no, "approved_scene_actor_ids", expected_aliases)
+        expected_forbidden = self.normalize_ids(
+            frame_no, "approved_scene_forbidden_actor_ids", expected_forbidden_aliases
+        )
+
+        repaired_fields = self._repaired_fields(frame) if self.repair else set()
+        if "required_character_ids" in repaired_fields:
+            # A gateway may omit required IDs and force the parser to
+            # synthesize them from the broad on-screen context. Approved
+            # forbidden actors remain authoritative in that compatibility
+            # path and must not be reintroduced into required.
+            required = sorted((set(required) | set(expected)) - set(expected_forbidden))
+        if "forbidden_character_ids" in repaired_fields:
+            forbidden = sorted(set(forbidden) | set(expected_forbidden))
+
+        declared_actors = {*required, *named_actors, *on_screen, *visible}
+        if {"required_character_ids", "forbidden_character_ids"} <= repaired_fields:
+            # characters_on_screen is the broad gateway context used to
+            # repair omitted fields. Do not treat its approved-forbidden
+            # entries as explicit scene actors in that compatibility path.
+            declared_actors -= set(expected_forbidden) & set(on_screen)
+        self._check_actor_whitelist(frame_no, required, forbidden, expected, expected_forbidden, declared_actors)
+        return {
+            "required_character_ids": sorted(required),
+            "forbidden_character_ids": sorted(forbidden),
+            "named_actor_ids": sorted(named_actors),
+            "background_extras": background_extras,
+            "scene_role": scene_role,
+        }
+
+    def _check_actor_whitelist(
+        self,
+        frame_no: int,
+        required: list[str],
+        forbidden: list[str],
+        expected: list[str],
+        expected_forbidden: list[str],
+        declared_actors: set[str],
+    ) -> None:
+        not_whitelisted = "named_character_not_whitelisted"
+        missing_expected = sorted(set(expected) - set(required))
+        if missing_expected:
+            self._flag(
+                frame_no,
+                "已批准场景角色未出现在分镜角色契约中",
+                {"character_ids": missing_expected},
+                code=not_whitelisted,
+            )
+        missing_forbidden = sorted(set(expected_forbidden) - set(forbidden))
+        if missing_forbidden:
+            self._flag(
+                frame_no,
+                "已批准场景或生命周期禁止角色未列入 forbidden_character_ids",
+                {"character_ids": missing_forbidden},
+            )
+        for actor_id in sorted(declared_actors - set(required)):
+            self._flag(
+                frame_no,
+                f"具名行动角色未列入 required_character_ids: {actor_id}",
+                {"character_id": actor_id},
+                code=not_whitelisted,
+            )
+        prohibited_actors = sorted(set(expected_forbidden) & declared_actors)
+        if prohibited_actors:
+            self._flag(
+                frame_no, "已禁止角色出现在分镜角色契约中", {"character_ids": prohibited_actors}, code=not_whitelisted
+            )
+
+
 def validate_storyboard_character_contract(
     frames: list[Any],
     *,
@@ -295,252 +520,17 @@ def validate_storyboard_character_contract(
     repair_missing_required_scene_actors: bool = False,
 ) -> StoryboardCharacterContractValidation:
     """Validate only structured character IDs; never infer actors from prose."""
-    canonical_by_alias: dict[str, str] = {}
-    for alias, character_id in canonical_character_ids.items():
-        character_text = str(character_id).strip()
-        if not character_text:
-            continue
-        for alias_key in _character_alias_keys(alias):
-            previous = canonical_by_alias.get(alias_key)
-            canonical_by_alias[alias_key] = character_text if previous in (None, character_text) else ""
-    issues: list[StoryboardCharacterContractIssue] = []
-    normalized_frames: list[dict[str, Any]] = []
-    story_positions = {beat_id: index for index, beat_id in enumerate(story_beat_order or [])}
-
-    def value(frame: Any, field: str, default: Any) -> Any:
-        return frame.get(field, default) if isinstance(frame, dict) else getattr(frame, field, default)
-
-    approved_scene_ids = {
-        str(value(scene, "beat_id", "")).strip()
-        for scene in approved_scene_beats or []
-        if str(value(scene, "beat_id", "")).strip()
-    }
-
-    def normalize_ids(frame_no: int, field: str, raw: Any) -> list[str]:
-        if not isinstance(raw, list):
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message=f"{field} 必须是角色 ID 列表",
-                    frame_no=frame_no,
-                )
-            )
-            return []
-        resolved: list[str] = []
-        for item in sorted(str(value).strip() for value in raw):
-            alias = str(item).strip()
-            character_id = next(
-                (canonical_by_alias.get(alias_key) for alias_key in _character_alias_keys(alias)),
-                None,
-            )
-            if not character_id:
-                issues.append(
-                    StoryboardCharacterContractIssue(
-                        code="character_contract_invalid",
-                        message=f"未识别的角色别名: {alias or '<empty>'}",
-                        frame_no=frame_no,
-                        details={"field": field, "alias": alias},
-                    )
-                )
-                continue
-            if character_id in resolved:
-                issues.append(
-                    StoryboardCharacterContractIssue(
-                        code="character_contract_invalid",
-                        message=f"{field} 包含重复的规范角色 ID: {character_id}",
-                        frame_no=frame_no,
-                        details={"field": field, "character_id": character_id},
-                    )
-                )
-                continue
-            resolved.append(character_id)
-        return resolved
-
-    def structured_actor_ids(frame_no: int, field: str, raw: Any) -> list[str]:
-        if not isinstance(raw, list):
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message=f"{field} 必须是结构化角色列表",
-                    frame_no=frame_no,
-                )
-            )
-            return []
-        aliases: list[str] = []
-        for item in raw:
-            if not isinstance(item, dict) or not str(item.get("character_id", "")).strip():
-                issues.append(
-                    StoryboardCharacterContractIssue(
-                        code="character_contract_invalid",
-                        message=f"{field} 中的角色必须有 character_id",
-                        frame_no=frame_no,
-                    )
-                )
-                continue
-            aliases.append(str(item["character_id"]).strip())
-        return normalize_ids(frame_no, field, aliases)
-
-    for index, frame in enumerate(frames, start=1):
-        frame_no = int(value(frame, "frame_no", index) or index)
-        required = normalize_ids(frame_no, "required_character_ids", value(frame, "required_character_ids", []))
-        forbidden = normalize_ids(frame_no, "forbidden_character_ids", value(frame, "forbidden_character_ids", []))
-        named_actors = normalize_ids(frame_no, "named_actor_ids", value(frame, "named_actor_ids", []))
-        on_screen = structured_actor_ids(frame_no, "characters_on_screen", value(frame, "characters_on_screen", []))
-        visible = normalize_ids(frame_no, "visible_characters", value(frame, "visible_characters", []))
-        background_extras = str(value(frame, "background_extras", "") or "").strip()
-        scene_role = str(value(frame, "scene_role", "") or "").strip()
-        narrative_beat_id = str(value(frame, "narrative_beat_id", "") or "").strip()
-        if approved_scene_ids and narrative_beat_id not in approved_scene_ids:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message=f"分镜引用了未审核的剧情场景: {narrative_beat_id or '<empty>'}",
-                    frame_no=frame_no,
-                    details={"narrative_beat_id": narrative_beat_id},
-                )
-            )
-        if not background_extras:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message="background_extras 必须显式声明",
-                    frame_no=frame_no,
-                )
-            )
-        if not scene_role:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message="scene_role 不能为空",
-                    frame_no=frame_no,
-                )
-            )
-        overlap = sorted(set(required) & set(forbidden))
-        if overlap:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message="角色不能同时出现在 required 和 forbidden 列表中",
-                    frame_no=frame_no,
-                    details={"character_ids": overlap},
-                )
-            )
-        scene = next(
-            (
-                item
-                for item in approved_scene_beats or []
-                if str(value(item, "beat_id", ""))
-                in {
-                    str(value(frame, "narrative_beat_id", "")),
-                    str(value(frame, "story_beat_id", "")),
-                }
-            ),
-            None,
-        )
-        expected_aliases = list(value(scene, "visible_characters", []) or []) if scene is not None else []
-        expected_forbidden_aliases = list(value(scene, "forbidden_characters", []) or []) if scene is not None else []
-        for lifecycle in character_lifecycle_ledger or []:
-            lifecycle_beat = str(value(lifecycle, "beat_id", ""))
-            lifecycle_state = str(value(lifecycle, "lifecycle_state", ""))
-            if lifecycle_state.casefold() in {"absent", "dead", "transformed"}:
-                frame_story_beat = str(value(frame, "story_beat_id", ""))
-                lifecycle_position = story_positions.get(lifecycle_beat, -1)
-                frame_position = story_positions.get(frame_story_beat, -1)
-                allowed = {
-                    str(beat_id).strip()
-                    for beat_id in value(lifecycle, "allowed_next_appearances", []) or []
-                    if str(beat_id).strip()
-                }
-                if lifecycle_position >= 0 and frame_position > lifecycle_position and frame_story_beat not in allowed:
-                    expected_forbidden_aliases.append(str(value(lifecycle, "character_id", "")))
-        expected = normalize_ids(
-            frame_no,
-            "approved_scene_actor_ids",
-            expected_aliases,
-        )
-        expected_forbidden = normalize_ids(
-            frame_no,
-            "approved_scene_forbidden_actor_ids",
-            expected_forbidden_aliases,
-        )
-        if repair_missing_required_scene_actors:
-            quality_checks = value(frame, "quality_checks", {}) or {}
-            repaired_fields = (
-                {
-                    str(field).strip()
-                    for field in quality_checks.get("character_contract_fields_repaired", [])
-                    if str(field).strip()
-                }
-                if isinstance(quality_checks, dict)
-                else set()
-            )
-            if "required_character_ids" in repaired_fields:
-                # A gateway may omit required IDs and force the parser to
-                # synthesize them from the broad on-screen context. Approved
-                # forbidden actors remain authoritative in that compatibility
-                # path and must not be reintroduced into required.
-                required = sorted((set(required) | set(expected)) - set(expected_forbidden))
-            if "forbidden_character_ids" in repaired_fields:
-                forbidden = sorted(set(forbidden) | set(expected_forbidden))
-        missing_expected = sorted(set(expected) - set(required))
-        if missing_expected:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="named_character_not_whitelisted",
-                    message="已批准场景角色未出现在分镜角色契约中",
-                    frame_no=frame_no,
-                    details={"character_ids": missing_expected},
-                )
-            )
-        missing_forbidden = sorted(set(expected_forbidden) - set(forbidden))
-        if missing_forbidden:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="character_contract_invalid",
-                    message="已批准场景或生命周期禁止角色未列入 forbidden_character_ids",
-                    frame_no=frame_no,
-                    details={"character_ids": missing_forbidden},
-                )
-            )
-        declared_actors = {*required, *named_actors, *on_screen, *visible}
-        if (
-            repair_missing_required_scene_actors
-            and {"required_character_ids", "forbidden_character_ids"} <= repaired_fields
-        ):
-            # characters_on_screen is the broad gateway context used to
-            # repair omitted fields. Do not treat its approved-forbidden
-            # entries as explicit scene actors in that compatibility path.
-            declared_actors -= set(expected_forbidden) & set(on_screen)
-        for actor_id in sorted(declared_actors - set(required)):
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="named_character_not_whitelisted",
-                    message=f"具名行动角色未列入 required_character_ids: {actor_id}",
-                    frame_no=frame_no,
-                    details={"character_id": actor_id},
-                )
-            )
-        prohibited_actors = sorted(set(expected_forbidden) & declared_actors)
-        if prohibited_actors:
-            issues.append(
-                StoryboardCharacterContractIssue(
-                    code="named_character_not_whitelisted",
-                    message="已禁止角色出现在分镜角色契约中",
-                    frame_no=frame_no,
-                    details={"character_ids": prohibited_actors},
-                )
-            )
-        normalized_frames.append(
-            {
-                "required_character_ids": sorted(required),
-                "forbidden_character_ids": sorted(forbidden),
-                "named_actor_ids": sorted(named_actors),
-                "background_extras": background_extras,
-                "scene_role": scene_role,
-            }
-        )
-    issues.sort(
-        key=lambda issue: (issue.frame_no, issue.code, json.dumps(issue.details, ensure_ascii=True, sort_keys=True))
+    checker = _CharacterContractChecker(
+        canonical_character_ids,
+        approved_scene_beats,
+        character_lifecycle_ledger,
+        story_beat_order,
+        repair_missing_required_scene_actors,
+    )
+    normalized_frames = [checker.check_frame(index, frame) for index, frame in enumerate(frames, start=1)]
+    issues = sorted(
+        checker.issues,
+        key=lambda issue: (issue.frame_no, issue.code, json.dumps(issue.details, ensure_ascii=True, sort_keys=True)),
     )
     return StoryboardCharacterContractValidation(issues=issues, normalized_frames=normalized_frames)
 

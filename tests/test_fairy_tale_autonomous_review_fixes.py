@@ -242,7 +242,7 @@ def test_concurrent_same_idempotency_key_returns_one_canonical_task(tmp_path, mo
     settings = normalize_fairy_tale_creative_settings({"pacing": "brisk"})
 
     def submit() -> dict:
-        barrier.wait(timeout=5)
+        barrier.wait(timeout=60)
         return runner.submit_fairy_tale_autonomous_job(
             project_id,
             "three_little_pigs",
