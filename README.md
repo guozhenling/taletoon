@@ -54,6 +54,13 @@ LLM output is never trusted blindly:
 - **Character contracts.** Each frame declares which characters must appear and which must not. A multimodal model reviews the generated pages against the character reference sheets.
 - **Text tracks.** Bilingual subtitle and narration tracks are validated before audio is synthesised. For example, the English track may contain no CJK characters and no merged words, and no frame may be left without a subtitle.
 
+### Interface
+
+The workbench is server-rendered HTML that shares the *Workbench UI* design system with [Creator Assistant](https://github.com/guozhenling/creator-assistant): a light, neutral layout with one teal accent and fixed status colours.
+
+- **English by default, 中文 one click away.** Pages are written in Chinese, the source locale, and an exact-match dictionary translates them in the browser. Matching works on whole text nodes, so user content such as story titles is never rewritten. `tests/test_ui_i18n.py` renders every page and fails if a static string has no English translation.
+- **Readable status.** Background tasks show human stage names, relative times and grouped failures. Raw node IDs sit behind a disclosure.
+
 ## Tech
 
 Python 3.11+, FastAPI, SQLAlchemy 2 and Alembic, Pydantic v2, Pillow, and ffmpeg. Model providers are pluggable OpenAI-compatible endpoints for chat, image generation and TTS, plus a multimodal reviewer. The provider clients are injectable, so the whole pipeline runs in tests without any network access.

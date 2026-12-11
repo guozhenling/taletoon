@@ -21,21 +21,16 @@ WORKBENCH_JS = r"""
 
   const state = { status: "idle", taskId: null, taskType: null, lastEventId: 0, pollTimer: null };
 
-  const STATUS_LABELS = {
-    idle: "空闲", submitting: "提交中", accepted: "已接受", running: "运行中",
-    succeeded: "已完成", failed: "已失败", stale: "已过期",
-  };
+  const LABELS = window.__LABELS__ || { status: {}, type: {}, stage: {} };
+  const STATUS_LABELS = LABELS.status;
+  const TYPE_LABELS = LABELS.type;
+  const STAGE_LABELS = LABELS.stage;
   const BUTTON_LABELS = {
     idle: null, submitting: "正在提交...", accepted: "任务运行中", running: "任务运行中",
     succeeded: "再次执行", failed: "重新执行", stale: "刷新状态",
   };
-  const TYPE_LABELS = {
-    picturebook_images: "绘本图片生成",
-    picturebook_tts: "绘本配音生成",
-    picturebook_video: "绘本视频合成",
-    picturebook_full_pipeline: "绘本一键生成",
-    fairy_tale_episode_plan: "童话分集与分镜规划",
-  };
+  const STATUS_CLASS = { running: "running", accepted: "running", submitting: "running", succeeded: "succeeded", failed: "failed", paused: "paused", stale: "stale" };
+  function stageLabel(stage){ return stage ? (STAGE_LABELS[stage] || stage) : "—"; }
 
   function qs(sel, root){ return (root || document).querySelector(sel); }
   function qsa(sel, root){ return Array.from((root || document).querySelectorAll(sel)); }
@@ -101,15 +96,35 @@ WORKBENCH_JS = r"""
     });
     setText("[data-task-title]", state.taskType ? (TYPE_LABELS[state.taskType] || state.taskType) : "暂无任务");
     setText("[data-task-status]", STATUS_LABELS[state.status] || state.status || "-");
+    qsa("[data-task-status]").forEach(function(chip){ chip.className = "status-chip " + (STATUS_CLASS[state.status] || ""); });
     const drawer = qs("[data-task-drawer]");
     if(drawer) drawer.dataset.status = state.status || "";
+    document.body.dataset.taskStatus = state.status || "";
     setControlsLocked(ACTIVE_STATES.has(state.status));
   }
 
-  function formatTime(iso){
-    try { const d = new Date(iso); return d.toLocaleTimeString("zh-CN", { hour12: false }) + " " + d.toLocaleDateString("zh-CN"); }
-    catch(_e){ return iso; }
+  function exactTime(iso){
+    try { const d = new Date(iso); if(isNaN(d)) return String(iso); return d.toLocaleString(document.documentElement.lang || "en", { hour12: false }); }
+    catch(_e){ return String(iso); }
   }
+  // Relative time for people ("3 分钟前" / "3 min ago" after translation); exact time goes in a title attribute.
+  function formatTime(iso){
+    const d = new Date(iso);
+    if(isNaN(d)) return String(iso || "");
+    const secs = Math.round((Date.now() - d.getTime()) / 1000);
+    if(secs < 45) return "刚刚";
+    if(secs < 3600) return Math.round(secs / 60) + " 分钟前";
+    if(secs < 86400) return Math.round(secs / 3600) + " 小时前";
+    if(secs < 172800) return "昨天";
+    if(secs < 7 * 86400) return Math.round(secs / 86400) + " 天前";
+    return d.toLocaleDateString(document.documentElement.lang || "en");
+  }
+  function clockTime(iso){
+    const d = new Date(iso);
+    if(isNaN(d)) return "";
+    return d.toLocaleTimeString(document.documentElement.lang || "en", { hour12: false });
+  }
+  window.formatRelativeTime = formatTime;
 
   function renderStatusCard(task){
     if(!task) return;
@@ -117,24 +132,100 @@ WORKBENCH_JS = r"""
       const setK = function(k, v){ const el = card.querySelector('[data-k="' + k + '"]'); if(el) el.textContent = v == null ? "—" : v; };
       setK("task_type", TYPE_LABELS[task.task_type] || task.task_type || "—");
       setK("status", STATUS_LABELS[task.status] || task.status);
-      setK("stage", task.stage || task.current_stage || "—");
+      setK("stage", stageLabel(task.stage || task.current_stage));
       setK("updated_at", task.updated_at ? formatTime(task.updated_at) : "—");
+      const upd = card.querySelector('[data-k="updated_at"]');
+      if(upd && task.updated_at) upd.title = exactTime(task.updated_at);
       setK("progress_message", task.progress_message || (task.status === "succeeded" ? "任务已完成" : "—"));
       setK("warnings", String((task.warnings || []).length));
     });
     qsa("[data-production-node-summary]").forEach(function(summary){
       const child = task.child_progress;
       if(!child){ summary.textContent = "当前任务没有生产节点。"; return; }
-      const counts = child.counts || {};
-      const failures = (child.failure_node_ids || []).join("、") || "无";
-      summary.innerHTML =
-        "<p>总节点 " + (counts.total || 0) + " · 成功 " + (counts.succeeded || 0) +
-        " · 运行中 " + (counts.running || 0) + " · 待处理 " + (counts.pending || 0) +
-        " · 阻塞 " + (counts.blocked || 0) + "</p>" +
-        "<p>失败目标：" + escapeHtml(failures) + "</p>" +
-        (task.delivery_variant_id ? "<p>交付版本：" + escapeHtml(task.delivery_variant_id) + "</p>" : "");
+      summary.innerHTML = renderNodeProgress(child, task);
     });
   }
+
+  // Production progress as one stacked bar + counts, with failing targets
+  // grouped by node kind; the raw identifiers stay in a disclosure.
+  function renderNodeProgress(child, task){
+    const c = child.counts || {};
+    const total = c.total || 0;
+    const parts = [
+      ["succeeded", "成功", "var(--success)"], ["running", "运行中", "var(--info)"],
+      ["pending", "待处理", "var(--border-strong)"], ["blocked", "阻塞", "var(--warning)"], ["failed", "失败", "var(--danger)"],
+    ];
+    const bar = parts.map(function(p){
+      const n = c[p[0]] || 0;
+      return n ? '<span title="' + p[1] + " " + n + '" style="flex:' + n + ";background:" + p[2] + '"></span>' : "";
+    }).join("");
+    const legend = parts.filter(function(p){ return (c[p[0]] || 0) > 0; }).map(function(p){
+      return '<span style="display:inline-flex;align-items:center;gap:6px"><span aria-hidden="true" style="width:8px;height:8px;border-radius:2px;background:' + p[2] + '"></span><span>' + p[1] + " " + (c[p[0]] || 0) + "</span></span>";
+    }).join("");
+    const failures = child.failure_node_ids || [];
+    const groups = {};
+    failures.forEach(function(id){ const kind = String(id).split(":")[0]; groups[kind] = (groups[kind] || 0) + 1; });
+    const groupHtml = Object.keys(groups).map(function(kind){
+      return '<li><span class="status-chip failed">' + escapeHtml(stageLabel(kind)) + "</span> <span>" + groups[kind] + " 个节点</span></li>";
+    }).join("");
+    return '<p class="hint" style="margin:0 0 8px">总节点 ' + total + "</p>" +
+      '<div style="display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--surface-sunken);gap:1px">' + bar + "</div>" +
+      '<div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;font-size:12px;color:var(--ink-muted)">' + legend + "</div>" +
+      (failures.length
+        ? '<h3 style="margin:16px 0 8px">需要处理的节点</h3><ul style="list-style:none;margin:0;padding:0;display:grid;gap:6px">' + groupHtml + "</ul>" +
+          '<details class="diag"><summary>查看节点标识</summary><pre>' + escapeHtml(failures.join("\n")) + "</pre></details>"
+        : '<p class="hint" style="margin-top:12px">没有失败或阻塞的节点。</p>') +
+      (task.delivery_variant_id ? '<p class="hint" style="margin-top:8px">交付版本：' + escapeHtml(task.delivery_variant_id) + "</p>" : "");
+  }
+
+  function durationText(task){
+    const start = task.started_at || task.submitted_at;
+    if(!start) return "—";
+    const end = task.finished_at ? new Date(task.finished_at) : (ACTIVE_STATES.has(task.status) ? new Date() : (task.updated_at ? new Date(task.updated_at) : null));
+    if(!end) return "—";
+    let secs = Math.max(0, Math.round((end - new Date(start)) / 1000));
+    const h = Math.floor(secs / 3600); secs -= h * 3600;
+    const m = Math.floor(secs / 60); const s = secs - m * 60;
+    const pad = function(n){ return String(n).padStart(2, "0"); };
+    return (h ? h + ":" + pad(m) : m) + ":" + pad(s);
+  }
+
+  function loadRecentTasks(){
+    const body = qs("[data-recent-rows]");
+    if(!body) return;
+    fetch("/workbench/tasks?limit=20").then(function(r){ return r.json(); }).then(function(data){
+      const tasks = data.tasks || [];
+      if(!tasks.length){ body.innerHTML = '<tr><td colspan="5" class="hint">还没有任务。</td></tr>'; return; }
+      body.innerHTML = tasks.map(function(t){
+        const cls = STATUS_CLASS[t.status] || "";
+        return '<tr data-task-row="' + escapeHtml(t.task_id) + '" style="cursor:pointer">' +
+          '<td><a href="#" class="row-link" data-inspect-task="' + escapeHtml(t.task_id) + '">' + escapeHtml(TYPE_LABELS[t.task_type] || t.task_type) + "</a>" +
+          (t.error_message ? '<div class="hint" style="color:var(--danger)">' + escapeHtml(String(t.error_message).slice(0, 120)) + "</div>" : "") + "</td>" +
+          '<td style="white-space:nowrap">' + escapeHtml(stageLabel(t.stage)) + "</td>" +
+          '<td><span class="status-chip ' + cls + '">' + escapeHtml(STATUS_LABELS[t.status] || t.status) + "</span></td>" +
+          '<td title="' + escapeHtml(t.submitted_at ? exactTime(t.submitted_at) : "") + '">' + escapeHtml(t.submitted_at ? formatTime(t.submitted_at) : "—") + "</td>" +
+          '<td class="num">' + durationText(t) + "</td></tr>";
+      }).join("");
+    }).catch(function(){ body.innerHTML = '<tr><td colspan="5" class="hint">任务列表读取失败。</td></tr>'; });
+  }
+
+  function inspectTask(taskId){
+    stopPolling();
+    state.taskId = taskId;
+    state.lastEventId = 0;
+    qsa("[data-event-log]").forEach(function(log){ log.innerHTML = '<div class="empty">还没有事件。提交任务后执行过程会实时显示。</div>'; });
+    qsa("[data-task-row]").forEach(function(row){ row.setAttribute("aria-selected", row.dataset.taskRow === taskId ? "true" : "false"); });
+    fetch("/workbench/tasks/" + enc(taskId)).then(function(r){ return r.json(); }).then(function(task){
+      state.taskType = task.task_type;
+      state.status = task.status;
+      renderStatusCard(task);
+      appendEvents(task.events || []);
+      applyState();
+      renderResult(task);
+      if(ACTIVE_STATES.has(task.status)) startTaskPolling(taskId);
+    });
+  }
+  window.inspectTask = inspectTask;
 
   function appendEvents(events){
     if(!events.length) return;
@@ -146,8 +237,8 @@ WORKBENCH_JS = r"""
         const row = document.createElement("div");
         row.className = "event-row";
         row.innerHTML =
-          "<span>" + (ev.timestamp ? formatTime(ev.timestamp) : "") + "</span>" +
-          "<span>" + escapeHtml(ev.stage || "") + "</span>" +
+          '<span title="' + escapeHtml(ev.timestamp ? exactTime(ev.timestamp) : "") + '">' + (ev.timestamp ? clockTime(ev.timestamp) : "") + "</span>" +
+          "<span>" + escapeHtml(ev.stage ? stageLabel(ev.stage) : "") + "</span>" +
           '<span class="lvl lvl-' + escapeHtml(ev.level || "") + '">' + escapeHtml(ev.level || "") + "</span>" +
           "<span>" + escapeHtml(ev.message || "") + "</span>";
         log.appendChild(row);
@@ -216,6 +307,7 @@ WORKBENCH_JS = r"""
       const prev = state.status;
       state.status = task.status;
       renderStatusCard(task);
+      setText("[data-task-stage]", stageLabel(task.stage || task.current_stage));
       applyState();
       if(TERMINAL_STATES.has(state.status)){ renderResult(task); stopPolling(); }
       else if(prev !== state.status){ renderResult(task); }
@@ -240,7 +332,7 @@ WORKBENCH_JS = r"""
         const name = button.dataset.reportName;
         const deleteUrl = button.dataset.reportDeleteUrl || (name ? "/reports/" + enc(name) : "");
         if(!deleteUrl) return;
-        if(!window.confirm("确认删除这份报告？\n删除后不会进入回收站，如有需要可以重新生成。")) return;
+        if(!window.confirm(window.T ? window.T("确认删除这份报告？删除后不会进入回收站，如有需要可以重新生成。") : "确认删除这份报告？删除后不会进入回收站，如有需要可以重新生成。")) return;
         fetch(deleteUrl, { method: "DELETE" })
           .then(function(resp){
             if(!resp.ok){
@@ -307,9 +399,29 @@ WORKBENCH_JS = r"""
   }
   window.submitTask = submitTask;
 
+  function setDrawer(open){
+    const drawer = qs("[data-task-drawer]");
+    if(!drawer) return;
+    drawer.classList.toggle("is-open", open);
+    qsa("[data-task-toggle]").forEach(function(b){ b.setAttribute("aria-expanded", open ? "true" : "false"); });
+  }
+  document.addEventListener("click", function(event){
+    if(event.target.closest("[data-task-toggle]")){ const d = qs("[data-task-drawer]"); setDrawer(!(d && d.classList.contains("is-open"))); return; }
+    if(event.target.closest("[data-task-close]")){ setDrawer(false); return; }
+    const d = qs("[data-task-drawer]");
+    if(d && d.classList.contains("is-open") && !d.contains(event.target)) setDrawer(false);
+  });
+  document.addEventListener("keydown", function(event){ if(event.key === "Escape") setDrawer(false); });
+
   // Bind every <form data-task-form data-endpoint> on the page.
   document.addEventListener("DOMContentLoaded", function(){
     initReportDeletes();
+    loadRecentTasks();
+    document.addEventListener("click", function(event){
+      const link = event.target.closest("[data-inspect-task]") || event.target.closest("[data-task-row]");
+      if(link){ event.preventDefault(); inspectTask(link.dataset.inspectTask || link.dataset.taskRow); return; }
+      if(event.target.closest("[data-recent-refresh]")) loadRecentTasks();
+    });
     qsa("[data-task-form]").forEach(function(form){
       form.addEventListener("submit", function(event){
         event.preventDefault();
@@ -367,6 +479,7 @@ WORKBENCH_JS = r"""
       const ep = typeToEndpoint[task.task_type];
       if(ep){ const f = qs('[data-endpoint="' + ep + '"]'); if(f) f.dataset.activeTask = "1"; }
       renderStatusCard(task);
+      setText("[data-task-stage]", stageLabel(task.stage || task.current_stage));
       appendEvents(task.events || []);
       applyState();
       if(TERMINAL_STATES.has(state.status)) renderResult(task);

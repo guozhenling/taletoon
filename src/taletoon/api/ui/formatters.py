@@ -1,28 +1,26 @@
 from collections.abc import Iterable
 import re
 
+from taletoon.api.ui.labels import STAGE_LABELS, TASK_STATUS_LABELS, TASK_TYPE_LABELS, stage_label
+
+__all__ = [
+    "STAGE_LABELS",
+    "TASK_STATUS_LABELS",
+    "TASK_TYPE_LABELS",
+    "join_labels",
+    "platform_label",
+    "prompt_label",
+    "report_type_label",
+    "safe_filename_part",
+    "stage_label",
+    "task_status_label",
+    "task_type_label",
+]
+
 PLATFORM_LABELS = {
     "douyin": "抖音",
     "xiaohongshu": "小红书",
     "youtube": "YouTube",
-}
-
-TASK_STATUS_LABELS = {
-    "idle": "空闲",
-    "submitting": "提交中",
-    "accepted": "排队中",
-    "queued": "排队中",
-    "running": "执行中",
-    "succeeded": "已完成",
-    "failed": "失败",
-    "stale": "已过期",
-}
-
-TASK_TYPE_LABELS = {
-    "picturebook_images": "绘本图片生成",
-    "picturebook_tts": "绘本配音生成",
-    "picturebook_video": "绘本视频合成",
-    "picturebook_full_pipeline": "绘本短视频生成",
 }
 
 REPORT_TYPE_LABELS = {

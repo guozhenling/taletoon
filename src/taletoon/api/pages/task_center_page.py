@@ -1,17 +1,31 @@
 """Task center page: ``/tasks/view``.
 
-The full observation layer (status card + event log + result box). This is where the heavy task runner lives in the App Shell;
-the global task drawer on other pages is a thinner summary. Because this
-page renders its own ``[data-event-log]`` / ``[data-result-box]`` /
-``[data-status-card]`` anchors, the shared state machine writes the same
-state here as it does into the drawer — only one set is "live" depending on
-which page is open, but both use the same DOM hooks.
+The full observation layer: recent tasks, the status card, production
+progress, results and the event log. The shared state machine in
+``ui/scripts.py`` writes into the ``[data-task-status-card]`` /
+``[data-event-log]`` / ``[data-result-box]`` hooks here exactly as it does
+into the header drawer on other pages, so the drawer is suppressed on this
+page (``task_drawer=False``).
 
-The drawer is suppressed on this page (``task_drawer=False``) so it doesn't
-duplicate the larger observation layer.
+Raw node identifiers stay available, folded behind a disclosure, but the
+default view speaks in stages and counts.
 """
 
 from taletoon.api.ui.layout import render_app_shell
+
+
+def _recent_tasks() -> str:
+    return (
+        '<section class="panel" style="padding:0" data-recent-tasks>'
+        '<header style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 24px;border-bottom:1px solid var(--border)">'
+        '<h2 style="margin:0">最近任务</h2>'
+        '<button type="button" class="btn sm" data-recent-refresh>刷新</button></header>'
+        '<div class="table-wrap"><table class="data-table"><thead><tr>'
+        '<th>任务名称</th><th>阶段</th><th>状态</th><th>提交时间</th><th class="num">耗时</th>'
+        "</tr></thead><tbody data-recent-rows>"
+        '<tr><td colspan="5" class="hint">正在读取任务…</td></tr>'
+        "</tbody></table></div></section>"
+    )
 
 
 def _observation_layer() -> str:
@@ -30,18 +44,18 @@ def _observation_layer() -> str:
         '<p class="hint">任务完成后，报告路径和入库摘要会显示在这里；失败时给出可操作的下一步建议。</p>'
         "</div></section>"
         "</section>"
-        '<section class="panel"><h2>实时事件日志</h2>'
-        '<div class="event-log" data-event-log><div class="empty">还没有事件。提交任务后执行过程会实时显示。</div></div>'
-        "</section>"
         '<section class="panel" data-production-hierarchy><h2>童话漫画生产节点</h2>'
         '<p class="hint">父任务、页面图片、片段配音、字幕时间轴、合成和质量检查会按依赖关系显示。</p>'
         "<div data-production-node-summary>提交童话漫画生产任务后显示节点进度、失败目标和重试入口。</div>"
         "</section>"
+        '<section class="panel"><details data-event-log-details><summary>实时事件日志</summary>'
+        '<div class="event-log" data-event-log style="margin-top:12px"><div class="empty">还没有事件。提交任务后执行过程会实时显示。</div></div>'
+        "</details></section>"
     )
 
 
 def render_task_center_page(payload: dict) -> str:
-    body = _observation_layer()
+    body = _recent_tasks() + _observation_layer()
     return render_app_shell(
         active="tasks",
         title="任务中心",

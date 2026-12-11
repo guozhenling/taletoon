@@ -1,6 +1,6 @@
 """Workbench task API: submit picture-book / fairy-tale production tasks and observe them."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from taletoon.workbench.runner import runner
@@ -240,6 +240,11 @@ def submit_fairy_tale_character_designs(request: CharacterDesignTaskRequest) -> 
         return runner.submit_fairy_tale_character_designs(**request.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/tasks", summary="列出最近任务")
+def list_recent_tasks(limit: int = Query(default=20, ge=1, le=100)) -> dict:
+    return {"tasks": runner.list_recent_tasks(limit=limit)}
 
 
 @router.get("/tasks/latest", summary="查询最近任务")

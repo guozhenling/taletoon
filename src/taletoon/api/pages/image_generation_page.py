@@ -117,10 +117,9 @@ def render_image_generation_page(payload: dict) -> str:
         max-width: 100%;
         max-height: min(68vh, 760px);
         object-fit: contain;
-        border-radius: 18px;
+        border-radius: 10px;
         border: 1px solid var(--line);
-        background: rgba(255, 255, 255, 0.64);
-        box-shadow: 0 14px 42px rgba(22, 32, 51, 0.12);
+        background: var(--surface-sunken);
       }}
       .generated-image figcaption {{
         display: grid;

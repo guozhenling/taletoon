@@ -508,6 +508,14 @@ def get_latest_workbench_task(session: Session) -> WorkbenchTask | None:
     ).scalar_one_or_none()
 
 
+def list_recent_workbench_tasks(session: Session, limit: int = 20) -> list[WorkbenchTask]:
+    return list(
+        session.execute(
+            select(WorkbenchTask).order_by(desc(WorkbenchTask.submitted_at), desc(WorkbenchTask.id)).limit(limit)
+        ).scalars()
+    )
+
+
 def get_active_workbench_task(session: Session) -> WorkbenchTask | None:
     stale_cutoff = datetime.now(UTC) - timedelta(seconds=STALE_AFTER_SECONDS)
     return session.execute(
