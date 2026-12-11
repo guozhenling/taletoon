@@ -25,6 +25,10 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 
 cd "$ROOT_DIR"
+if [[ "${1:-}" == "--reset-db" ]]; then
+  "$VENV_PYTHON" -m taletoon.db.reset --yes
+  shift
+fi
 echo "Starting TaleToon at $APP_URL"
 echo "API docs: ${APP_URL}docs"
 
