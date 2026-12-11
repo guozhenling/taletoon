@@ -466,3 +466,44 @@ def test_delivery_set_includes_bilingual_english_variant_and_cover_in_zip(db_ses
     assert any(name.endswith("中文字幕.mp4") for name in names)
     assert any(name.endswith("中英双语字幕.srt") for name in names)
     assert any(name.endswith("竖版封面.jpg") for name in names)
+
+
+def test_chinese_cover_name_follows_the_chinese_variant_chapter(db_session, tmp_path, monkeypatch) -> None:
+    """The cover belongs to the Chinese delivery, so it must not depend on the English variant."""
+    monkeypatch.chdir(tmp_path)
+    db_session.add(
+        PicturebookProject(
+            project_id="series",
+            title="童话漫画-奥德赛",
+            target_word="",
+            generation_mode="fairy_tale_comic_v2",
+            story_brief={"source_id": "odyssey-01"},
+        )
+    )
+    db_session.add(
+        PicturebookDeliveryVariant(
+            delivery_variant_id="zh-04",
+            project_id="series",
+            language="zh",
+            config_hash="hash",
+            asset_reuse_policy_json={"chapter_key": "odyssey-04"},
+        )
+    )
+    cover = tmp_path / "portrait.jpg"
+    Image.new("RGB", (1080, 1920), "#ffffff").save(cover)
+    db_session.add(
+        PicturebookAsset(
+            asset_id="cover",
+            project_id="series",
+            page_id=None,
+            asset_type="image",
+            path=str(cover),
+            mime_type="image/jpeg",
+            asset_metadata={"cover_kind": "portrait_platform"},
+        )
+    )
+    db_session.flush()
+
+    package = build_readable_delivery_package(db_session, "series")
+
+    assert get_delivery_file(package, "zh", "cover").name == "奥德赛__第04章__独眼巨人__中文__竖版封面.jpg"

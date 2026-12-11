@@ -289,20 +289,21 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
     if delivery_set is not None:
         return delivery_set
 
-    language_chapter_context = None
+    chapter_contexts: dict[str, Any] = {}
     for language, label in (("zh", "中文"), ("en", "English")):
         variant = next((item for item in variants if item.language == language), None)
         language_chapter_context = (
             _variant_chapter_context(project, variant, session=session) if variant is not None else None
         )
+        chapter_contexts[language] = language_chapter_context
         entries = _copy_language_episodes(session, naming, language, label, variant, language_chapter_context)
         language_ready = bool(entries) and all(item["ready"] for item in entries)
         if not language_ready:
             manifest["zip_ready"] = False
         manifest["languages"][language] = {"ready": language_ready, "episodes": entries}
-    # Historical behaviour: the cover name follows the chapter context of the
-    # last language processed (English).
-    cover = _copy_portrait_cover(session, project_id, naming, language_chapter_context)
+    # The cover ships with the Chinese delivery; fall back to the English chapter
+    # only when there is no Chinese variant.
+    cover = _copy_portrait_cover(session, project_id, naming, chapter_contexts["zh"] or chapter_contexts["en"])
     if cover is not None:
         manifest["languages"]["zh"]["cover"] = cover
     return DeliveryPackage(project_id=project_id, directory=directory, manifest=manifest)
