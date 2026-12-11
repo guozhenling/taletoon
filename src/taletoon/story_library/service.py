@@ -18,7 +18,17 @@ from taletoon.story_library.repositories import (
     latest_review,
     mark_approved,
 )
+from taletoon.story_library.review import (
+    MAX_REVIEW_CHUNKS,
+    REVIEW_PROMPT_VERSION,
+    build_chunk_messages,
+    build_review_messages,
+    coerce_review_output,
+    split_source,
+    unverified_evidence,
+)
 from taletoon.story_library.schemas import ReviewPayload, StoryLibraryStatus
+from taletoon.story_library.source_text import lint_source_text
 
 
 class StoryLibraryStateError(ValueError):
@@ -30,36 +40,13 @@ def _has_final_script_blocker(issues: list[Any]) -> bool:
     return any(issue.get("blocks_final_script", False) if isinstance(issue, dict) else bool(issue) for issue in issues)
 
 
-def build_review_messages(item, version, document_text: str) -> list[dict[str, str]]:
-    source = version.full_text or document_text or version.summary
-    return [
-        {
-            "role": "system",
-            "content": "你是故事编辑与来源风险评估助手。只输出严格 JSON，顶层必须返回一个 JSON 对象，不得返回数组；不得抓取链接或杜撰来源。事实优先级：完整原文 > 简短剧情说明 > 来源链接。输出 risk_level、risk_findings、source_check、completeness_check、blocking_issues、characters、required_beats、story_map、episode_suggestions、text_storyboard、diagnostics。story_map 必须是 JSON 数组，绝不能是按 act_1_setup 等键组织的对象；每项必须包含 beat_id、summary、order（从 1 连续递增）。required_beats 必须是数组，每项包含 beat_id、summary、required、order。characters 必须是数组，每项包含 character_id、name、role、goal。",
-        },
-        {
-            "role": "user",
-            "content": str(
-                {
-                    "title": item.title_zh,
-                    "story_type": item.story_type,
-                    "author_or_source": item.author_or_source,
-                    "source_url": item.source_url,
-                    "summary": version.summary,
-                    "source_text": source,
-                }
-            ),
-        },
-    ]
-
-
 def _parse_review_payload(
     raw: Any,
     messages: list[dict[str, str]],
     chat_json_fn: Callable[..., Any],
 ) -> ReviewPayload:
     try:
-        return ReviewPayload.model_validate(raw)
+        return ReviewPayload.model_validate(coerce_review_output(raw))
     except ValidationError:
         if not isinstance(raw, list):
             raise
@@ -69,9 +56,8 @@ def _parse_review_payload(
                 "role": "system",
                 "content": (
                     "你是严格 JSON 结构化修复器。顶层必须返回一个 JSON 对象，不得返回数组。"
-                    "必须符合故事校验 ReviewPayload：包含 risk_level、risk_findings、source_check、"
-                    "completeness_check、blocking_issues、characters、required_beats、story_map、"
-                    "episode_suggestions、text_storyboard、diagnostics；缺失字段使用空数组或空对象。"
+                    "必须符合请求中的 output_schema：包含 risk_level、risks、beats、characters、ending、"
+                    "blocking_issues；缺失字段使用空数组或空字符串。"
                     "不得杜撰原文事实。"
                 ),
             },
@@ -85,10 +71,67 @@ def _parse_review_payload(
                 ),
             },
         ]
-        return ReviewPayload.model_validate(chat_json_fn(repair_messages))
+        return ReviewPayload.model_validate(coerce_review_output(chat_json_fn(repair_messages)))
 
 
-def run_review(session: Session, story_id: str, chat_json_fn: Callable[..., Any]) -> dict[str, Any]:
+def _collect_chunk_notes(item, version, chunks: list[str], chat_json_fn: Callable[..., Any]) -> list[dict[str, Any]]:
+    """Map step for long sources: events and characters per fragment, in order."""
+    notes = []
+    for index, chunk in enumerate(chunks, start=1):
+        raw = chat_json_fn(build_chunk_messages(item, version, chunk, index, len(chunks)))
+        raw = raw if isinstance(raw, dict) else {"events": raw if isinstance(raw, list) else []}
+        notes.append(
+            {
+                "fragment": index,
+                "events": [e for e in raw.get("events") or [] if isinstance(e, dict)],
+                "characters": [c for c in raw.get("characters") or [] if isinstance(c, dict)],
+            }
+        )
+    return notes
+
+
+def _blocked_by_source(issues: list[dict[str, str]]) -> ReviewPayload:
+    """A review that stops before the model: the source itself cannot be adapted as-is."""
+    return ReviewPayload(
+        risk_level="high",
+        blocking_issues=[
+            {"issue": issue["message"], "code": issue["code"], "blocks_final_script": True}
+            for issue in issues
+            if issue["severity"] == "blocker"
+        ],
+    )
+
+
+def _narrative_beats(beats: list[dict[str, Any]], ending: str) -> list[dict[str, Any]]:
+    """One narrative beat per story beat, chained to its neighbours."""
+    rows = []
+    for index, beat in enumerate(beats):
+        summary = str(beat.get("summary") or beat.get("beat") or "")
+        previous = str(beats[index - 1].get("summary") or "") if index else ""
+        following = str(beats[index + 1].get("summary") or "") if index + 1 < len(beats) else ending
+        rows.append(
+            {
+                "narrative_beat_id": f"nb_{index + 1:02d}",
+                "source_beat_ids": [str(beat.get("beat_id") or f"story_beat_{index + 1:02d}")],
+                "cause": previous or "故事开端",
+                "action": summary,
+                "effect": following or "故事结束",
+                "emotional_before": "",
+                "emotional_after": "",
+                "minimum_frame_count": 1,
+            }
+        )
+    return rows
+
+
+def run_review(
+    session: Session,
+    story_id: str,
+    chat_json_fn: Callable[..., Any],
+    *,
+    model_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Review the current version: lint the source, read it (in chunks when long), store the result."""
     item = get_story(session, story_id)
     if item is None or not item.current_version_id:
         raise StoryLibraryStateError("故事不存在")
@@ -106,9 +149,24 @@ def run_review(session: Session, story_id: str, chat_json_fn: Callable[..., Any]
         }
     if not contract and version.full_text:
         contract = {"required_beats": [], "canonical_ending": "", "forbidden_outcomes": []}
+    source = version.full_text or document_text or version.summary or ""
+    source_issues = lint_source_text(source) if (version.full_text or document_text) else []
+    chunks = split_source(source)
+    if len(chunks) > MAX_REVIEW_CHUNKS:
+        source_issues.append(
+            {
+                "code": "source.too_long",
+                "severity": "blocker",
+                "message": f"原文过长（{len(source)} 字符），请只保留单个故事后再校验。",
+            }
+        )
     try:
-        messages = build_review_messages(item, version, document_text)
-        parsed = _parse_review_payload(chat_json_fn(messages), messages, chat_json_fn)
+        if any(issue["severity"] == "blocker" for issue in source_issues):
+            parsed = _blocked_by_source(source_issues)
+        else:
+            notes = _collect_chunk_notes(item, version, chunks, chat_json_fn) if len(chunks) > 1 else None
+            messages = build_review_messages(item, version, document_text, chunk_notes=notes)
+            parsed = _parse_review_payload(chat_json_fn(messages), messages, chat_json_fn)
     except Exception as exc:
         raise StoryLibraryStateError(f"故事校验失败：{exc}") from exc
     candidate = {
@@ -132,22 +190,19 @@ def run_review(session: Session, story_id: str, chat_json_fn: Callable[..., Any]
         getattr(version, "source_mode", "legacy_summary_only"),
         {**fidelity, "approved": True, "source_snapshot_hash": version.source_snapshot_hash},
     )
-    narrative_beats = []
-    for index, beat in enumerate(parsed.story_map or parsed.required_beats, start=1):
-        summary = str(beat.get("summary") or beat.get("beat") or "")
-        narrative_beats.append(
-            {
-                "narrative_beat_id": f"nb_{index:02d}",
-                "source_beat_ids": [str(beat.get("beat_id") or f"story_beat_{index:02d}")],
-                "cause": "前一剧情状态",
-                "action": summary,
-                "effect": "推进故事状态",
-                "emotional_before": "未说明",
-                "emotional_after": "发生变化",
-                "minimum_frame_count": 1,
-            }
-        )
+    unverified = unverified_evidence(parsed.required_beats, source)
+    fidelity.setdefault("advisories", []).extend(unverified)
+    ending = str(parsed.completeness_check.get("ending") or "")
+    narrative_beats = _narrative_beats(parsed.story_map or parsed.required_beats, ending)
     payload = parsed.model_dump()
+    payload["diagnostics"] = {
+        **payload.get("diagnostics", {}),
+        "prompt_version": REVIEW_PROMPT_VERSION,
+        "source_chars": len(source),
+        "chunk_count": len(chunks),
+        "source_issues": source_issues,
+        "unverified_evidence": len(unverified),
+    }
     payload.update(
         {
             "fact_contract": contract,
@@ -157,6 +212,8 @@ def run_review(session: Session, story_id: str, chat_json_fn: Callable[..., Any]
         }
     )
     review = create_review(session, version.version_id, payload)
+    review.prompt_version = REVIEW_PROMPT_VERSION
+    review.model_config_snapshot_json = dict(model_snapshot or {})
     item.status = StoryLibraryStatus.REVIEW_READY.value
     session.flush()
     return {"review_id": review.review_id, "story_id": story_id}

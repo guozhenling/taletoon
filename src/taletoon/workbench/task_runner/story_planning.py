@@ -130,15 +130,22 @@ class StoryPlanningMixin:
         )
 
     def _run_story_library_review(self, task_id: str, *, story_id: str) -> None:
+        from functools import partial
+
+        from taletoon.config import Settings
         from taletoon.llm.client import chat_json
         from taletoon.story_library.service import run_review
+
+        review_options = {"max_tokens": 8000, "temperature": 0.1, "json_mode": True}
+        review_chat = partial(chat_json, **review_options)
+        snapshot = {"model": Settings().llm_model, **review_options}
 
         with session_scope(self._database_url) as session:
             progress = self._make_progress(session, task_id)
             _mark_running(session, task_id)
             progress(STAGE_ANALYZING, "info", "读取故事原文与版本信息")
-            progress(STAGE_ANALYZING, "info", "调用文本模型进行故事校验与规划")
-            result = run_review(session, story_id, chat_json)
+            progress(STAGE_ANALYZING, "info", "调用文本模型进行故事校验（长原文分段阅读）")
+            result = run_review(session, story_id, review_chat, model_snapshot=snapshot)
             progress(STAGE_ANALYZING, "info", "校验结构化结果并保存审核档案")
         self._record_story_library_review_success(task_id, result)
 

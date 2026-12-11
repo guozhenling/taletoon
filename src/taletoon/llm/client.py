@@ -102,10 +102,13 @@ def chat(
     timeout: float = 120.0,
     max_retries: int = MAX_RETRIES,
     transport: httpx.BaseTransport | None = None,
+    json_mode: bool = False,
 ) -> str:
     """Call the OpenAI-compatible chat endpoint. Returns the assistant text content.
 
     Transient gateway errors are retried (see ``RETRYABLE_STATUS_CODES``).
+    ``json_mode`` asks for ``response_format: json_object``; a gateway that
+    rejects the field with HTTP 400 is retried once without it.
     Raises ``LLMError`` on missing key, HTTP failure, or empty content.
     """
     s = settings or _settings()
@@ -118,20 +121,35 @@ def chat(
         "max_tokens": max_tokens,
         "temperature": temperature,
     }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     headers = {
         "Authorization": f"Bearer {s.llm_api_key}",
         "Content-Type": "application/json",
     }
 
     try:
-        data = _post_with_retries(
-            s.llm_base_url,
-            headers=headers,
-            payload=payload,
-            timeout=timeout,
-            max_retries=max_retries,
-            transport=transport,
-        )
+        try:
+            data = _post_with_retries(
+                s.llm_base_url,
+                headers=headers,
+                payload=payload,
+                timeout=timeout,
+                max_retries=max_retries,
+                transport=transport,
+            )
+        except httpx.HTTPStatusError as exc:
+            if not (json_mode and exc.response.status_code == 400):
+                raise
+            payload.pop("response_format", None)  # gateway does not support JSON mode
+            data = _post_with_retries(
+                s.llm_base_url,
+                headers=headers,
+                payload=payload,
+                timeout=timeout,
+                max_retries=max_retries,
+                transport=transport,
+            )
     except httpx.HTTPError as exc:
         raise LLMError(f"LLM 请求失败：{exc}") from exc
     except ValueError as exc:
@@ -155,6 +173,7 @@ def chat_json(
     temperature: float = 0.3,
     settings: Settings | None = None,
     timeout: float = 120.0,
+    json_mode: bool = False,
 ) -> Any:
     """Like ``chat`` but parses the response as JSON.
 
@@ -169,6 +188,7 @@ def chat_json(
         temperature=temperature,
         settings=settings,
         timeout=timeout,
+        json_mode=json_mode,
     )
     return _extract_json(raw)
 
