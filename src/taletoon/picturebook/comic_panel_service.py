@@ -63,6 +63,23 @@ def _forms(character: dict[str, Any]) -> list[str]:
     return ["frog", "prince"] if "frog" in raw and "prince" in raw else ["default"]
 
 
+def frame_visual_hint(frame: Any) -> dict[str, Any]:
+    """Shot, setting, mood and key props of a storyboard frame, for the page image prompt."""
+    raw_props = getattr(frame, "props_json", None)
+    props = []
+    for item in raw_props if isinstance(raw_props, list) else []:
+        text = str(item.get("name") or item.get("prop") or "") if isinstance(item, dict) else str(item)
+        if text.strip():
+            props.append(text.strip())
+    hint = {
+        "shot": str(getattr(frame, "camera_direction", "") or "").strip(),
+        "location": str(getattr(frame, "location", "") or "").strip(),
+        "mood": str(getattr(frame, "emotional_state", "") or "").strip(),
+        "props": props[:4],
+    }
+    return {key: value for key, value in hint.items() if value}
+
+
 def create_visual_version(
     session: Session,
     *,
@@ -838,6 +855,9 @@ def create_comic_pages(session: Session, *, adaptation_id: str, visual_version_i
                 )
                 if character_contract:
                     state_snapshot["character_contract"] = character_contract
+                frame_visual = frame_visual_hint(frame)
+                if frame_visual:
+                    state_snapshot["frame_visual"] = frame_visual
                 characters = (
                     list(character_contract.get("required_character_ids") or [])
                     if isinstance(character_contract.get("required_character_ids"), list)

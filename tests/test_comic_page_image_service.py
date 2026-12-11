@@ -720,8 +720,8 @@ def test_comic_page_image_generation_uses_only_current_page_characters(tmp_path,
 
         assert result["generated"] == 1
         assert len(prompts) == 1
-        assert "pig_three" in prompts[0]
-        assert "wolf" not in prompts[0]
+        assert "Pig Three" in prompts[0]
+        assert "Wolf" not in prompts[0] and "wolf" not in prompts[0]
         assert page.image_asset_id
 
 
@@ -731,8 +731,8 @@ def test_v3_image_prompt_records_landscape_quad_and_prompt_asset(tmp_path, monke
     Base.metadata.create_all(engine)
 
     def provider(prompt: str) -> bytes:
-        assert '"format": "landscape 16:9 comic page"' in prompt
-        assert '"panel_count": 4' in prompt
+        assert "four equal 16:9 panels in a 2x2 grid" in prompt
+        assert "Panel 4 (bottom-right):" in prompt
         return VALID_LANDSCAPE
 
     with Session(engine) as session:
@@ -885,17 +885,12 @@ def test_v3_landscape_single_uses_exact_canvas_and_full_frame_prompt(tmp_path, m
         settings = session.query(ModelSetting).filter_by(model_type="image").one()
         contract = resolve_comic_canvas_contract(page, settings)
         prompt, _ = _prompt(session, page, visual, project_id="project")
-        payload = json.loads(prompt)
 
         assert contract is not None
         assert contract.expected_aspect_ratio == "16:9"
-        assert payload["format"] == "landscape 16:9 comic page"
-        assert payload["panel_count"] == 1
-        assert payload["panel_aspect_ratio"] == "16:9"
-        assert payload["layout"] == "single full-frame reading order"
-        assert payload["panel_character_rules"]
-        assert "PANEL 1" in payload["panel_character_rules"][0]
-        assert "one complete 16:9 story image; do not split it into panels" in payload["requirements"]
+        assert "One complete 16:9 landscape story image; do not split it into panels." in prompt
+        assert "Scene:" in prompt and "Panel 2" not in prompt
+        assert "appears in this panel" in prompt or "No named character appears" in prompt
 
 
 def test_v3_comic_page_image_is_normalized_to_landscape_canvas(tmp_path, monkeypatch) -> None:
@@ -1203,8 +1198,10 @@ def test_comic_page_image_records_character_reference_assets(tmp_path, monkeypat
     Base.metadata.create_all(engine)
 
     def provider(prompt: str) -> bytes:
-        assert "character_reference_assets" in prompt
-        assert "sheet-asset" in prompt
+        assert "Cast (match each one exactly to the attached reference sheet):" in prompt
+        assert "- Frog Prince" in prompt
+        # Asset ids are tracked in the image metadata, never sent to the model.
+        assert "sheet-asset" not in prompt
         return _png()
 
     with Session(engine) as session:
@@ -1754,8 +1751,9 @@ def test_comic_page_policy_safe_retry_uses_nested_character_contract(tmp_path, m
 
         assert result["generated"] == 1
         assert len(received) == 2
-        assert '"asset_id": "hero-asset"' in received[0]
+        assert "- Hero:" in received[0]
         assert "original fictional" in received[1]
+        assert "Figure A" in received[1] and "Hero" not in received[1]
         assert "character_reference_assets" not in received[1]
 
 
@@ -1787,7 +1785,7 @@ def test_reference_mode_is_reset_when_a_later_attempt_uses_the_reference_sheet(t
 
         assert result["generated"] == 1
         assert len(received) == 3
-        assert '"asset_id": "hero-asset"' in received[2]
+        assert "- Hero:" in received[2] and "Figure A" not in received[2]
         asset = session.query(PicturebookAsset).filter_by(asset_id=result["asset_ids"][0]).one()
         assert asset.asset_metadata["reference_mode"] == "image_text_reference_sheet_v1"
         assert "reference_fallback_reason" not in asset.asset_metadata
@@ -2819,7 +2817,8 @@ def test_comic_page_image_allows_pages_without_characters(tmp_path, monkeypatch)
 
         assert result["generated"] == 1
         assert len(received) == 1
-        assert '"character_reference_assets": []' in received[0]
+        assert "Cast (" not in received[0]
+        assert "No named character appears in this panel" in received[0]
 
 
 def test_comic_page_image_failure_details_include_page_number_and_error(tmp_path, monkeypatch) -> None:
@@ -3394,6 +3393,6 @@ def test_page_prompt_carries_persistent_undressed_state_from_previous_page(tmp_p
         session.commit()
 
         prompt, _ = _prompt(session, current, visual, project_id="project")
-        prompt_data = json.loads(prompt)
-        assert prompt_data["continuity_state"]["emperor"]["costume"] == "underwear_only"
-        assert "do not restore the default royal robe" in " ".join(prompt_data["requirements"])
+        assert "Continuity (overrides the reference sheet):" in prompt
+        assert "costume: underwear only" in prompt
+        assert "do not restore the default royal robe" in prompt

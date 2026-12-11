@@ -22,14 +22,24 @@ from taletoon.db.models import (
     FairyTaleVisualVersion,
     ModelSetting,
     PicturebookAsset,
+    StoryboardFrameRecord,
 )
+from taletoon.picturebook.character_design_prompts import _appearance_from_spec, prompt_name
 from taletoon.picturebook.comic_asset_repository import (
     comic_asset_metadata,
     comic_image_audit_metadata,
     latest_comic_asset,
 )
+from taletoon.picturebook.comic_page_prompt import (
+    CastMember,
+    PageBrief,
+    PanelBrief,
+    cast_names,
+    render_page_prompt,
+)
 from taletoon.picturebook.comic_panel_service import (
     canonical_character_ids,
+    frame_visual_hint,
     list_canonical_comic_pages,
     normalize_comic_page_character_ids,
     resolve_page_character_contract,
@@ -47,6 +57,7 @@ from taletoon.picturebook.image_pipeline import (
 from taletoon.picturebook.repositories import create_picturebook_asset, get_picturebook_project
 from taletoon.picturebook.schemas import AssetType
 from taletoon.picturebook.storage import write_project_file
+from taletoon.picturebook.visual_style import style_description
 
 ComicImageProvider = Callable[..., bytes]
 _COMIC_LANDSCAPE_SIZE = (1920, 1080)
@@ -151,6 +162,7 @@ def _character_reference_assets(
 def _prompt(
     session, page: FairyTaleComicPage, visual: FairyTaleVisualVersion, *, project_id: str
 ) -> tuple[str, list[dict]]:
+    """Build the page's image prompt (plain English) and the reference assets it must be generated against."""
     normalize_comic_page_character_ids(session, page)
     panels = session.scalars(
         select(FairyTaleComicPanel)
@@ -159,12 +171,11 @@ def _prompt(
     ).all()
     character_contract = resolve_page_character_contract(session, page)
     continuity_state = _resolve_page_continuity_state(session, page)
-    needed = set(character_contract["reference_character_ids"])
     references, missing = _character_reference_assets(
         session,
         project_id=project_id,
         visual=visual,
-        needed=needed,
+        needed=set(character_contract["reference_character_ids"]),
         reference_forms=character_contract["required_character_forms"],
     )
     if missing:
@@ -172,84 +183,104 @@ def _prompt(
             "missing_reference_sheet",
             "缺少角色参考设定图：" + "、".join(missing),
         )
-    is_landscape = page.layout_template in {"landscape_quad_v2", "landscape_single_v2"}
-    is_landscape_quad = page.layout_template == "landscape_quad_v2"
+    names = _prompt_names(references)
+
+    def name_of(character_id: str) -> str:
+        return names.get(character_id) or prompt_name(None, character_id)
+
     panel_contracts = {contract["panel_no"]: contract for contract in character_contract["panel_character_contracts"]}
-    reference_names = {
-        str(item.get("character_id")): str((item.get("design") or {}).get("name") or item.get("character_id"))
+    panel_briefs = []
+    for panel in panels:
+        contract = panel_contracts[panel.panel_no]
+        visual_hint = _panel_frame_visual(session, page, panel)
+        panel_briefs.append(
+            PanelBrief(
+                number=panel.panel_no,
+                action=panel.action,
+                characters=tuple(name_of(cid) for cid in contract["required_character_ids"]),
+                forbidden=tuple(name_of(cid) for cid in contract["forbidden_character_ids"]),
+                shot=visual_hint.get("shot", ""),
+                location=visual_hint.get("location", ""),
+                mood=visual_hint.get("mood", ""),
+                props=tuple(visual_hint.get("props", ())),
+            )
+        )
+    design = visual.design_spec_json or {}
+    brief = PageBrief(
+        layout=_page_layout(page),
+        style=style_description(visual.style_preset, str(design.get("visual_style") or "")),
+        direction=str(design.get("character_visual_direction") or ""),
+        cast=_cast(references, names),
+        continuity=_continuity_lines(continuity_state, name_of),
+        panels=tuple(panel_briefs),
+    )
+    return render_page_prompt(brief), references
+
+
+def _page_layout(page: FairyTaleComicPage) -> str:
+    if page.layout_template == "landscape_quad_v2":
+        return "quad"
+    if page.layout_template == "landscape_single_v2":
+        return "single"
+    return "vertical"
+
+
+def _prompt_names(references: list[dict]) -> dict[str, str]:
+    return {
+        str(item["character_id"]): prompt_name((item.get("design") or {}).get("name"), str(item["character_id"]))
         for item in references
         if isinstance(item, dict) and item.get("character_id")
     }
-    panel_character_rules = []
-    for panel in panels:
-        panel_contract = panel_contracts[panel.panel_no]
-        required_names = [
-            reference_names.get(character_id, character_id) for character_id in panel_contract["required_character_ids"]
-        ]
-        forbidden_names = [
-            reference_names.get(character_id, character_id)
-            for character_id in panel_contract["forbidden_character_ids"]
-        ]
-        required_text = ", ".join(required_names) or "no named character"
-        forbidden_text = ", ".join(forbidden_names) or "no additional named character"
-        panel_character_rules.append(
-            f"PANEL {panel.panel_no}: draw only {required_text}; ABSOLUTELY DO NOT DRAW {forbidden_text} in this panel."
+
+
+def _cast(references: list[dict], names: dict[str, str]) -> tuple[CastMember, ...]:
+    cast: list[CastMember] = []
+    for item in references:
+        if not isinstance(item, dict) or not item.get("character_id"):
+            continue
+        design = item.get("design") or {}
+        appearance = _appearance_from_spec(design)
+        cast.append(
+            CastMember(
+                name=names[str(item["character_id"])],
+                kind=str(design.get("kind") or appearance.kind),
+                form=str(item.get("form") or ""),
+                description=appearance.describe(),
+            )
         )
-    prompt = json.dumps(
-        {
-            "format": "landscape 16:9 comic page" if is_landscape else "vertical 9:16 comic page",
-            "panel_count": 4 if is_landscape_quad else len(panels),
-            "panel_aspect_ratio": "16:9" if is_landscape else "9:16",
-            "layout": "2x2 reading order"
-            if is_landscape_quad
-            else "single full-frame reading order"
-            if is_landscape
-            else "stacked reading order",
-            "style_preset": visual.style_preset,
-            "visual_style": (visual.design_spec_json or {}).get("visual_style", ""),
-            "character_visual_direction": (visual.design_spec_json or {}).get("character_visual_direction", ""),
-            "reference_report_id": (visual.design_spec_json or {}).get("reference_report_id"),
-            "reference_mode": "textual_with_tracked_assets",
-            "character_reference_assets": references,
-            "reference_character_ids": character_contract["reference_character_ids"],
-            "character_contract": character_contract,
-            "continuity_state": continuity_state,
-            "panel_character_rules": panel_character_rules,
-            "panels": [
-                {
-                    "number": panel.panel_no,
-                    "crop": panel.crop_rect_json,
-                    "action": panel.action,
-                    "characters": panel_contracts[panel.panel_no]["required_character_ids"],
-                    "character_contract": panel_contracts[panel.panel_no],
-                }
-                for panel in panels
-            ],
-            "requirements": [
-                "use the character_reference_assets as strict visual identity references",
-                "reference assets establish identity only and do not imply appearance in every panel",
-                "draw a character in a panel only when that panel's required_character_ids includes it",
-                "never draw a panel's forbidden_character_ids",
-                "follow every PANEL character rule literally and independently; never copy a character from another panel",
-                "keep character identity, apparent age, face shape, hairstyle, body proportions, form, costume and props consistent with the reference assets",
-                "never de-age an adult reference into a child or infant, and never age a child reference into an adult",
-                "do not replace a character's reference appearance with a baby, child, elderly, or different-age version",
-                "apply every continuity_state costume and form constraint; do not restore a superseded default costume",
-                "do not restore the default royal robe"
-                if continuity_state.get("emperor", {}).get("costume") == "underwear_only"
-                else "",
-                "four equal 16:9 panels in a 2x2 grid"
-                if is_landscape_quad
-                else "one complete 16:9 story image; do not split it into panels"
-                if is_landscape
-                else "2-3 clearly separated comic panels",
-                "no text, captions, logos or watermarks",
-                "leave subtitle safe area away from faces and key props",
-            ],
-        },
-        ensure_ascii=False,
-    )
-    return prompt, references
+    return tuple(cast)
+
+
+def _continuity_lines(continuity_state: dict[str, dict[str, str]], name_of) -> tuple[str, ...]:
+    lines = []
+    for character_id, state in continuity_state.items():
+        details = ", ".join(f"{key.replace('_', ' ')}: {str(value).replace('_', ' ')}" for key, value in state.items())
+        if details:
+            lines.append(f"{name_of(character_id)} — {details}")
+    if continuity_state.get("emperor", {}).get("costume") == "underwear_only":
+        lines.append("do not restore the default royal robe")
+    return tuple(lines)
+
+
+def _panel_frame_visual(session, page: FairyTaleComicPage, panel: FairyTaleComicPanel) -> dict:
+    """Shot, setting, mood and props from the storyboard frame this panel was planned from.
+
+    New panels carry them in ``state_snapshot_json['frame_visual']``; older panels are joined
+    back to their frame through the verbatim-copied visual action.
+    """
+    snapshot = panel.state_snapshot_json if isinstance(panel.state_snapshot_json, dict) else {}
+    stored = snapshot.get("frame_visual")
+    if isinstance(stored, dict):
+        return stored
+    frame = session.scalars(
+        select(StoryboardFrameRecord)
+        .where(
+            StoryboardFrameRecord.episode_id == page.episode_id,
+            StoryboardFrameRecord.visual_action == panel.action,
+        )
+        .order_by(StoryboardFrameRecord.frame_no)
+    ).first()
+    return frame_visual_hint(frame) if frame is not None else {}
 
 
 def _resolve_page_continuity_state(session, page: FairyTaleComicPage) -> dict[str, dict[str, str]]:
@@ -509,16 +540,39 @@ def _is_content_policy_violation(exc: Exception) -> bool:
     return "content_policy_violation" in message or "third-party content" in message
 
 
+_POLICY_SAFE_PREAMBLE = (
+    "Create a completely original fictional fairy-tale comic page. Every figure below is an original design: "
+    "do not depict, imitate or resemble any existing famous character, franchise or trademark."
+)
+
+
 def _policy_safe_page_prompt(prompt: str) -> str:
-    """Remove named/reference identity inputs after a provider policy rejection."""
+    """Remove named identity inputs after a provider policy rejection.
+
+    Plain-English prompts have their cast names replaced by neutral labels; prompts stored by
+    older versions (JSON) go through the original JSON rewrite.
+    """
     try:
         payload = json.loads(prompt)
     except (TypeError, ValueError):
-        return (
-            "Create a completely original fictional fairy-tale comic page. "
-            "Do not depict, imitate, or resemble any existing famous character, franchise, or trademark. "
-            "No names, logos, captions, or watermarks."
-        )
+        return _policy_safe_text_prompt(prompt)
+    if not isinstance(payload, dict):
+        return _policy_safe_text_prompt(str(prompt))
+    return _policy_safe_json_prompt(payload)
+
+
+def _policy_safe_text_prompt(prompt: str) -> str:
+    names = cast_names(prompt)
+    if not names:
+        return _POLICY_SAFE_PREAMBLE + " No names, logos, captions or watermarks."
+    labels = {name: f"Figure {chr(ord('A') + index)}" for index, name in enumerate(names[:26])}
+    safe = prompt
+    for name in sorted(labels, key=len, reverse=True):
+        safe = re.sub(rf"(?<![\w]){re.escape(name)}(?![\w])", labels[name], safe)
+    return _POLICY_SAFE_PREAMBLE + "\n" + safe
+
+
+def _policy_safe_json_prompt(payload: dict) -> str:
 
     replacements: list[tuple[str, str]] = []
     labels: dict[str, str] = {}
@@ -608,10 +662,8 @@ def _text_reference_fallback_prompt(prompt: str) -> str:
     return (
         prompt
         + "\n\n"
-        + "REFERENCE FALLBACK MODE: the upstream image API rejected direct image reference input. "
-        + "You must therefore follow the character_reference_assets JSON as strict textual identity constraints. "
-        + "Do not change listed character clothing, hair, body proportion, color palette, props, or forms. "
-        + "If a local file path is present, treat its adjacent design JSON as the source of truth."
+        + "No reference image is attached to this request. Treat the cast descriptions above as strict identity "
+        + "constraints: do not change any character's outfit, hair, body proportions, colours, props or form."
     )
 
 
@@ -825,7 +877,11 @@ def _prepare_comic_page_prompt(session, run: _ComicImageRun, page) -> _PreparedC
             },
             "reference_set_hash": reference_hash,
         }
-    prompt_path = write_project_file(run.project_id, run.page_path(page, "prompt.json"), prompt.encode("utf-8"))
+    prompt_path = write_project_file(
+        run.project_id,
+        run.page_path(page, "prompt.json"),
+        json.dumps({"prompt": prompt}, ensure_ascii=False).encode("utf-8"),
+    )
     prompt_asset = create_picturebook_asset(
         session,
         project_id=run.project_id,

@@ -21,6 +21,7 @@ from taletoon.db.models import (
     StoryAdaptationRecord,
     StorySeriesChapterRun,
 )
+from taletoon.picturebook.character_design_prompts import _appearance_from_spec, prompt_name
 from taletoon.picturebook.comic_page_image_service import (
     _call_provider,
     _character_reference_assets,
@@ -30,6 +31,7 @@ from taletoon.picturebook.comic_panel_service import normalize_comic_page_charac
 from taletoon.picturebook.repositories import create_picturebook_asset
 from taletoon.picturebook.schemas import AssetType
 from taletoon.picturebook.storage import write_project_file
+from taletoon.picturebook.visual_style import style_description
 from taletoon.story_library.odyssey_catalog import get_odyssey_chapter
 
 ComicImageProvider = Callable[..., bytes]
@@ -518,14 +520,30 @@ def _cover_references(session, job: _CoverJob, contract: dict[str, Any]) -> list
     return references
 
 
+def _cover_cast(references: list, character_ids: list[str]) -> list[dict[str, str]]:
+    """Names and canonical looks only: never file paths or internal asset ids."""
+    by_id = {
+        str(item.get("character_id")): item.get("design") or {}
+        for item in references
+        if isinstance(item, dict) and item.get("character_id")
+    }
+    cast = []
+    for character_id in character_ids:
+        design = by_id.get(str(character_id), {})
+        look = _appearance_from_spec(design).describe() if design else ""
+        cast.append(
+            {"name": prompt_name(design.get("name"), str(character_id)), "look": look or "as on the reference sheet"}
+        )
+    return cast
+
+
 def _cover_base_prompt(job: _CoverJob, contract: dict[str, Any], references: list) -> str:
     if not job.is_odyssey_chapter:
         return json.dumps(
             {
                 "kind": "fairy_tale_platform_cover",
-                "style": job.visual.style_preset,
-                "characters": contract["reference_character_ids"],
-                "references": references,
+                "style": style_description(job.visual.style_preset),
+                "characters": _cover_cast(references, contract["reference_character_ids"]),
                 "requirements": _COVER_REQUIREMENTS,
             },
             ensure_ascii=False,
@@ -539,7 +557,7 @@ def _cover_base_prompt(job: _CoverJob, contract: dict[str, Any], references: lis
     return json.dumps(
         {
             "kind": "fairy_tale_platform_cover",
-            "style": job.visual.style_preset,
+            "style": style_description(job.visual.style_preset),
             "chapter_key": chapter_request.chapter_key,
             "chapter_run_id": chapter_request.chapter_run_id,
             "visual_version_id": chapter_request.visual_version_id,

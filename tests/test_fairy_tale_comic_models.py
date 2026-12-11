@@ -324,6 +324,8 @@ def test_create_comic_pages_maps_generic_storyboard_ids_to_visual_character_ids(
             .first()
         )
         assert panel.character_ids_json == ["char_firouz_schah"]
+        # The frame's shot travels with the panel so the page image prompt can use it.
+        assert panel.state_snapshot_json["frame_visual"]["shot"] == "wide"
 
 
 def test_comic_page_uses_reviewed_contract_instead_of_context_characters() -> None:
