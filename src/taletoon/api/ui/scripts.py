@@ -92,6 +92,7 @@ WORKBENCH_JS = r"""
         else if(state.status === "succeeded") badge.classList.add("is-succeeded");
         else if(state.status === "failed") badge.classList.add("is-failed");
         else if(state.status === "stale") badge.classList.add("is-stale");
+        else if(state.status === "paused") badge.classList.add("is-paused");
       }
     });
     setText("[data-task-title]", state.taskType ? (TYPE_LABELS[state.taskType] || state.taskType) : "暂无任务");

@@ -34,6 +34,7 @@ def render_app_shell(
     payload: dict | None = None,
     task_drawer: bool = True,
     extra_js: str = "",
+    show_header: bool = True,
 ) -> str:
     bootstrap = _json_for_script(payload or {})
     labels = _json_for_script({"status": TASK_STATUS_LABELS, "type": TASK_TYPE_LABELS, "stage": STAGE_LABELS})
@@ -52,7 +53,7 @@ def render_app_shell(
     <div class="app-shell" data-shell="workbench">
       {render_side_nav(active)}
       <main class="main-column">
-        {render_top_context(title, subtitle, active=active, task_button=task_drawer)}
+        {render_top_context(title, subtitle, active=active, task_button=task_drawer) if show_header else ""}
         {body_html}
       </main>
       {drawer}

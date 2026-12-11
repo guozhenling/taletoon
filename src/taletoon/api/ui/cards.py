@@ -5,9 +5,9 @@ from html import escape
 
 def render_metric_card(label: str, value: str | int) -> str:
     return (
-        '<article class="panel"><p class="muted">'
+        '<article class="panel metric-card"><p class="metric-label">'
         f"{escape(label)}</p>"
-        f'<h2 style="margin:6px 0 0">{escape(str(value))}</h2></article>'
+        f'<p class="metric-value">{escape(str(value))}</p></article>'
     )
 
 

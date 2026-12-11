@@ -107,6 +107,9 @@ body[data-task-status="failed"] .task-trigger .dot { display: block; background:
 .panel > label { margin-top: var(--space-3); }
 .panel > label.checkbox-row { margin-top: var(--space-2); }
 .panel > .submit-row, .panel > .subpanel, .panel > .field-error { margin-top: var(--space-4); }
+.metric-card { display: grid; gap: 2px; padding: var(--space-4) var(--space-6); }
+.metric-card .metric-label { margin: 0; font: 500 12px/16px var(--font-sans); color: var(--ink-subtle); }
+.metric-card .metric-value { margin: 0; font: 600 28px/34px var(--font-sans); color: var(--ink); font-variant-numeric: tabular-nums; }
 .subpanel { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); }
 .eyebrow { margin: 0 0 var(--space-1); font: 500 12px/16px var(--font-sans); letter-spacing: .02em; color: var(--ink-subtle); }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-4); }
@@ -172,6 +175,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand); out
 input:disabled, select:disabled { background: var(--surface-sunken); color: var(--ink-subtle); }
 input[type="file"] { padding: 6px; }
 input[type="checkbox"], input[type="radio"] { width: 16px; min-height: 16px; height: 16px; padding: 0; accent-color: var(--brand); }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--space-3) var(--space-4); align-items: start; }
 .field-stack { display: flex; flex-direction: column; gap: var(--space-2); }
 .field-error { color: var(--danger); font-size: 12px; line-height: 16px; min-height: 1px; }
 .advanced-field { color: var(--ink-subtle); font-size: 12px; }
