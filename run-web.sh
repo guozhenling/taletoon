@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_PYTHON="$ROOT_DIR/.venv/bin/python"
 ENV_FILE="$ROOT_DIR/.env"
-APP_URL="${APP_URL:-http://127.0.0.1:8000/}"
+PORT="${PORT:-8000}"
+APP_URL="${APP_URL:-http://127.0.0.1:${PORT}/}"
 
 if [[ ! -x "$VENV_PYTHON" ]]; then
   echo "Missing virtualenv python at $VENV_PYTHON" >&2
@@ -34,4 +35,4 @@ if command -v open >/dev/null 2>&1; then
   ) &
 fi
 
-exec "$VENV_PYTHON" -m uvicorn taletoon.api.main:app --reload --reload-dir src
+exec "$VENV_PYTHON" -m uvicorn taletoon.api.main:app --port "$PORT" --reload --reload-dir src

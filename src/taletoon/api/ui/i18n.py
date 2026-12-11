@@ -126,6 +126,10 @@ I18N_HEAD_JS = r"""
   root.lang = lang === "zh" ? "zh-CN" : "en";
   root.dataset.lang = lang;
   if (lang === "zh") root.dataset.i18nReady = "1";
+  // Content with both titles (e.g. a story's title_zh / title_en) shows the
+  // one that matches the interface language.
+  window.UI_LANG = lang;
+  window.localizedTitle = function (zh, en) { return lang === "en" && en ? en : (zh || en || ""); };
   setTimeout(function(){ root.dataset.i18nReady = "1"; }, 1500);
 })();
 """

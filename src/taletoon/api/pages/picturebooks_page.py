@@ -233,7 +233,7 @@ _PICTUREBOOK_JS = r"""
           <input type="checkbox" data-source-id="${esc(source.run_id)}"${checked} />
           <span>
             <strong>${esc(label.title)}</strong><br />
-            <span class="muted">标题 / 文件名 / 状态：${esc(label.title)} / ${esc(label.filename)} / ${esc(label.status)}</span>
+            <span class="muted"><span>标题 / 文件名 / 状态：</span>${esc(label.title)} / ${esc(label.filename)} / ${esc(label.status)}</span>
           </span>
         </label>
       `;
@@ -440,7 +440,7 @@ _PICTUREBOOK_JS = r"""
   async function loadProjects(){
     const data = await api("/picturebooks?limit=20&generation_mode=story_narrative_v1,simple_theme_v1,legacy");
     q("[data-project-list]").innerHTML = (data.projects || []).map((project) => `
-      <button class="ghost btn" type="button" data-project-id="${esc(project.project_id)}">${esc(project.title)} · ${esc(modeMetaFor(project.generation_mode || "legacy").title)} · ${esc(project.target_word || "")}</button>
+      <button class="ghost btn" type="button" data-project-id="${esc(project.project_id)}">${esc(project.title)} · <span>${esc(modeMetaFor(project.generation_mode || "legacy").title)}</span> · ${esc(project.target_word || "")}</button>
     `).join("") || '<p class="muted">暂无项目</p>';
     qa("[data-project-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {

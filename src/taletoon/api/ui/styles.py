@@ -92,10 +92,10 @@ code { background: var(--surface-sunken); padding: 1px 6px; border-radius: 4px; 
 .top-actions { display: flex; gap: var(--space-2); flex: none; }
 .task-trigger { position: relative; }
 .task-trigger .dot { display: none; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--info); }
-body[data-task-status="running"] .task-trigger .dot,
-body[data-task-status="accepted"] .task-trigger .dot,
-body[data-task-status="submitting"] .task-trigger .dot { display: block; }
-body[data-task-status="failed"] .task-trigger .dot { display: block; background: var(--danger); }
+body[data-active-task-status="running"] .task-trigger .dot,
+body[data-active-task-status="accepted"] .task-trigger .dot,
+body[data-active-task-status="submitting"] .task-trigger .dot { display: block; }
+body[data-active-task-status="failed"] .task-trigger .dot { display: block; background: var(--danger); }
 
 /* ---------- Cards / panels ---------- */
 .panel, .card {

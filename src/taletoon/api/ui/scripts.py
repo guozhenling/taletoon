@@ -86,13 +86,16 @@ WORKBENCH_JS = r"""
       const badge = form.querySelector("[data-status-badge]");
       if(btn && label && form.dataset.activeTask === "1") btn.textContent = label;
       if(badge){
-        badge.textContent = STATUS_LABELS[state.status] || state.status;
+        // Only the form that started the current task mirrors its status;
+        // the others stay idle instead of echoing an unrelated task.
+        const status = form.dataset.activeTask === "1" ? state.status : "idle";
+        badge.textContent = STATUS_LABELS[status] || status;
         badge.className = "status-badge";
-        if(["running","accepted","submitting"].includes(state.status)) badge.classList.add("is-running");
-        else if(state.status === "succeeded") badge.classList.add("is-succeeded");
-        else if(state.status === "failed") badge.classList.add("is-failed");
-        else if(state.status === "stale") badge.classList.add("is-stale");
-        else if(state.status === "paused") badge.classList.add("is-paused");
+        if(["running","accepted","submitting"].includes(status)) badge.classList.add("is-running");
+        else if(status === "succeeded") badge.classList.add("is-succeeded");
+        else if(status === "failed") badge.classList.add("is-failed");
+        else if(status === "stale") badge.classList.add("is-stale");
+        else if(status === "paused") badge.classList.add("is-paused");
       }
     });
     setText("[data-task-title]", state.taskType ? (TYPE_LABELS[state.taskType] || state.taskType) : "暂无任务");
@@ -100,17 +103,25 @@ WORKBENCH_JS = r"""
     qsa("[data-task-status]").forEach(function(chip){ chip.className = "status-chip " + (STATUS_CLASS[state.status] || ""); });
     const drawer = qs("[data-task-drawer]");
     if(drawer) drawer.dataset.status = state.status || "";
-    document.body.dataset.taskStatus = state.status || "";
+    // Not data-task-status: that selector belongs to the drawer's status chip.
+    document.body.dataset.activeTaskStatus = state.status || "";
     setControlsLocked(ACTIVE_STATES.has(state.status));
   }
 
+  // The API's timestamps are UTC; SQLite drops the offset, so a bare
+  // "2026-12-11T08:28:27" must be read as UTC, not as browser-local time.
+  function parseTime(iso){
+    const s = String(iso || "");
+    return new Date(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(s) ? s + "Z" : s);
+  }
+  window.parseServerTime = parseTime;
   function exactTime(iso){
-    try { const d = new Date(iso); if(isNaN(d)) return String(iso); return d.toLocaleString(document.documentElement.lang || "en", { hour12: false }); }
+    try { const d = parseTime(iso); if(isNaN(d)) return String(iso); return d.toLocaleString(document.documentElement.lang || "en", { hour12: false }); }
     catch(_e){ return String(iso); }
   }
   // Relative time for people ("3 分钟前" / "3 min ago" after translation); exact time goes in a title attribute.
   function formatTime(iso){
-    const d = new Date(iso);
+    const d = parseTime(iso);
     if(isNaN(d)) return String(iso || "");
     const secs = Math.round((Date.now() - d.getTime()) / 1000);
     if(secs < 45) return "刚刚";
@@ -121,7 +132,7 @@ WORKBENCH_JS = r"""
     return d.toLocaleDateString(document.documentElement.lang || "en");
   }
   function clockTime(iso){
-    const d = new Date(iso);
+    const d = parseTime(iso);
     if(isNaN(d)) return "";
     return d.toLocaleTimeString(document.documentElement.lang || "en", { hour12: false });
   }
@@ -182,9 +193,9 @@ WORKBENCH_JS = r"""
   function durationText(task){
     const start = task.started_at || task.submitted_at;
     if(!start) return "—";
-    const end = task.finished_at ? new Date(task.finished_at) : (ACTIVE_STATES.has(task.status) ? new Date() : (task.updated_at ? new Date(task.updated_at) : null));
+    const end = task.finished_at ? parseTime(task.finished_at) : (ACTIVE_STATES.has(task.status) ? new Date() : (task.updated_at ? parseTime(task.updated_at) : null));
     if(!end) return "—";
-    let secs = Math.max(0, Math.round((end - new Date(start)) / 1000));
+    let secs = Math.max(0, Math.round((end - parseTime(start)) / 1000));
     const h = Math.floor(secs / 3600); secs -= h * 3600;
     const m = Math.floor(secs / 60); const s = secs - m * 60;
     const pad = function(n){ return String(n).padStart(2, "0"); };
@@ -281,7 +292,7 @@ WORKBENCH_JS = r"""
         }
         const reportPath = art.report_path || rs.report_artifact;
         const reportLine = reportPath
-          ? '<p class="artifact-path">报告：' + escapeHtml(reportPath) + "</p>" + downloadBtn(reportPath)
+          ? '<p class="artifact-path"><span>报告：</span>' + escapeHtml(reportPath) + "</p>" + downloadBtn(reportPath)
           : '<p class="artifact-path">该任务无报告产物，结果见相关详情页。</p>';
         box.innerHTML = reportLine + statsHtml + warnHtml;
       } else if(state.status === "failed"){

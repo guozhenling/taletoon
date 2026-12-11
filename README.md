@@ -72,7 +72,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e '.[dev]'
 cp .env.example .env        # add API keys for the providers you want to use
 
-./run-web.sh                # http://127.0.0.1:8000  (API docs at /docs)
+./run-web.sh                # http://127.0.0.1:8000  (API docs at /docs; PORT=… to change)
 ```
 
 `ffmpeg` must be on your `PATH` for video rendering. Without API keys you can still browse the story library and the workbench. A generation step that needs a missing provider fails with an explicit error on its node.
