@@ -360,149 +360,18 @@ def compose_page_turn_video(
     if not records:
         raise SegmentRenderError("没有可合成的分镜片段")
     validate_segment_encoding(records)
-    ordered = sorted(records, key=lambda item: int(item.get("sequence_no", 0)))
-    if [int(item.get("sequence_no", 0)) for item in ordered] != list(range(1, len(ordered) + 1)):
-        raise SegmentRenderError("分镜序号不连续，无法按分镜合成")
-    runner = ffmpeg_runner or _run_ffmpeg
-    segment_paths: list[Path] = []
-    segment_durations_ms: list[int] = []
-    segment_manifest: list[dict[str, object]] = []
-    for record in ordered:
-        page_id = str(record.get("page_id") or record.get("comic_page_id") or "")
-        segment_id = str(record.get("segment_id") or "")
-        video_path = Path(str(record.get("video_path") or ""))
-        duration_ms = int(record.get("duration_ms") or 0)
-        if not page_id:
-            raise SegmentRenderError(f"分镜 {segment_id or '未知'} 缺少 page_id")
-        if not segment_id or not video_path.is_file() or duration_ms <= 0:
-            raise SegmentRenderError(f"分镜 {segment_id or '未知'} 缺少可合成视频或有效时长")
-        segment_paths.append(video_path)
-        segment_durations_ms.append(duration_ms)
-        segment_manifest.append(
-            {
-                "unit_type": "segment",
-                "segment_id": segment_id,
-                "source_segment_id": str(record.get("source_segment_id") or segment_id),
-                "page_id": page_id,
-                "sequence_no": int(record["sequence_no"]),
-                "duration_ms": duration_ms,
-                "video_path": str(video_path),
-            }
-        )
-
-    duration_ms = page_turn.duration_ms
-    safe_duration_ms = duration_ms + _PAGE_TURN_MIN_VISIBLE_HOLD_MS
-    transitions: list[bool] = []
-    fallback_reasons: list[dict[str, str]] = []
-    for index in range(len(segment_paths) - 1):
-        from_segment_id = str(segment_manifest[index]["segment_id"])
-        to_segment_id = str(segment_manifest[index + 1]["segment_id"])
-        can_transition = (
-            segment_durations_ms[index] >= safe_duration_ms and segment_durations_ms[index + 1] >= safe_duration_ms
-        )
-        transitions.append(can_transition)
-        if can_transition:
-            segment_manifest[index]["transition_to"] = {
-                "segment_id": to_segment_id,
-                "kind": "page_turn",
-                "duration_ms": duration_ms,
-            }
-        else:
-            reason = {
-                "from_segment_id": from_segment_id,
-                "to_segment_id": to_segment_id,
-                "reason": "source_segment_too_short",
-            }
-            fallback_reasons.append(reason)
-            segment_manifest[index]["transition_to"] = {**reason, "kind": "hard_cut"}
-
+    segment_manifest = _page_turn_segment_manifest(records)
+    segment_paths = [Path(str(item["video_path"])) for item in segment_manifest]
+    segment_durations_ms = [int(item["duration_ms"]) for item in segment_manifest]
+    transitions, fallback_reasons = _plan_page_turn_transitions(segment_manifest, page_turn.duration_ms)
     if len(segment_paths) == 1:
         shutil.copyfile(segment_paths[0], output_path)
     else:
-        filter_parts: list[str] = []
-        page_labels: list[str] = []
-        for index, _path in enumerate(segment_paths):
-            label = f"segment{index}"
-            if index < len(transitions) and transitions[index]:
-                filter_parts.append(
-                    f"[{index}:v]setpts=PTS-STARTPTS,"
-                    f"tpad=stop_mode=clone:stop_duration={duration_ms / 1000:.3f}[{label}]"
-                )
-            else:
-                filter_parts.append(f"[{index}:v]setpts=PTS-STARTPTS[{label}]")
-            page_labels.append(label)
-
-        current_label = page_labels[0]
-        elapsed_ms = segment_durations_ms[0]
-        for index, applies in enumerate(transitions, start=1):
-            next_label = page_labels[index]
-            output_label = f"joined{index}"
-            if applies:
-                filter_parts.append(
-                    f"[{current_label}][{next_label}]xfade=transition=wipeleft:"
-                    f"duration={duration_ms / 1000:.3f}:offset={elapsed_ms / 1000:.3f}[{output_label}]"
-                )
-            else:
-                filter_parts.append(f"[{current_label}][{next_label}]concat=n=2:v=1:a=0[{output_label}]")
-            current_label = output_label
-            elapsed_ms += segment_durations_ms[index]
-
-        audio_inputs = "".join(f"[{index}:a]" for index in range(len(segment_paths)))
-        filter_parts.append(f"{audio_inputs}concat=n={len(segment_paths)}:v=0:a=1[body_audio]")
-        audio_label = "body_audio"
-        if page_turn.sound_enabled and any(transitions):
-            sound_labels: list[str] = []
-            elapsed_ms = segment_durations_ms[0]
-            for index, applies in enumerate(transitions):
-                if applies:
-                    label = f"turn_sound{index}"
-                    delay = max(0, elapsed_ms)
-                    filter_parts.append(
-                        f"anoisesrc=color=pink:sample_rate={SEGMENT_ENCODING['audio_rate']}:d=0.10,"
-                        f"highpass=f=600,lowpass=f=3400,volume={page_turn.sound_volume:.3f},"
-                        f"adelay={delay}|{delay}[{label}]"
-                    )
-                    sound_labels.append(label)
-                elapsed_ms += segment_durations_ms[index + 1]
-            mixed_inputs = "".join(f"[{label}]" for label in ["body_audio", *sound_labels])
-            filter_parts.append(
-                f"{mixed_inputs}amix=inputs={len(sound_labels) + 1}:duration=first:"
-                "dropout_transition=0[page_turn_audio]"
-            )
-            audio_label = "page_turn_audio"
-
-        command = ["ffmpeg", "-y"]
-        for segment_path in segment_paths:
-            command.extend(["-i", str(segment_path.resolve())])
-        command.extend(
-            [
-                "-filter_complex",
-                ";".join(filter_parts),
-                "-map",
-                f"[{current_label}]",
-                "-map",
-                f"[{audio_label}]",
-                "-r",
-                str(SEGMENT_ENCODING["fps"]),
-                "-c:v",
-                str(SEGMENT_ENCODING["video_codec"]),
-                "-preset",
-                "ultrafast",
-                "-threads",
-                "1",
-                "-c:a",
-                str(SEGMENT_ENCODING["audio_codec"]),
-                "-ar",
-                str(SEGMENT_ENCODING["audio_rate"]),
-                "-ac",
-                str(SEGMENT_ENCODING["audio_channels"]),
-                "-pix_fmt",
-                str(SEGMENT_ENCODING["pixel_format"]),
-                str(output_path.resolve()),
-            ]
-        )
+        filter_parts, video_label, audio_label = _page_turn_filter_graph(segment_durations_ms, transitions, page_turn)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        runner(command)
+        (ffmpeg_runner or _run_ffmpeg)(
+            _page_turn_ffmpeg_command(segment_paths, filter_parts, video_label, audio_label, output_path)
+        )
     if not output_path.is_file() or output_path.stat().st_size <= 0:
         raise SegmentRenderError("分镜翻页合成输出文件为空")
     return PageTurnComposeSummary(
@@ -514,6 +383,172 @@ def compose_page_turn_video(
         fallback_reasons=fallback_reasons,
         segment_manifest=segment_manifest,
     )
+
+
+def _page_turn_segment_manifest(records: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Validate the segments are consecutive, page-bound and renderable; return them in order."""
+    ordered = sorted(records, key=lambda item: int(item.get("sequence_no", 0)))
+    if [int(item.get("sequence_no", 0)) for item in ordered] != list(range(1, len(ordered) + 1)):
+        raise SegmentRenderError("分镜序号不连续，无法按分镜合成")
+    manifest: list[dict[str, object]] = []
+    for record in ordered:
+        page_id = str(record.get("page_id") or record.get("comic_page_id") or "")
+        segment_id = str(record.get("segment_id") or "")
+        video_path = Path(str(record.get("video_path") or ""))
+        duration_ms = int(record.get("duration_ms") or 0)
+        if not page_id:
+            raise SegmentRenderError(f"分镜 {segment_id or '未知'} 缺少 page_id")
+        if not segment_id or not video_path.is_file() or duration_ms <= 0:
+            raise SegmentRenderError(f"分镜 {segment_id or '未知'} 缺少可合成视频或有效时长")
+        manifest.append(
+            {
+                "unit_type": "segment",
+                "segment_id": segment_id,
+                "source_segment_id": str(record.get("source_segment_id") or segment_id),
+                "page_id": page_id,
+                "sequence_no": int(record["sequence_no"]),
+                "duration_ms": duration_ms,
+                "video_path": str(video_path),
+            }
+        )
+    return manifest
+
+
+def _plan_page_turn_transitions(
+    segment_manifest: list[dict[str, object]], duration_ms: int
+) -> tuple[list[bool], list[dict[str, str]]]:
+    """A page turn needs both neighbours to outlast it plus a visible hold; otherwise hard-cut.
+
+    Records the chosen transition on each manifest entry.
+    """
+    safe_duration_ms = duration_ms + _PAGE_TURN_MIN_VISIBLE_HOLD_MS
+    transitions: list[bool] = []
+    fallback_reasons: list[dict[str, str]] = []
+    for current, following in zip(segment_manifest, segment_manifest[1:], strict=False):
+        can_transition = int(current["duration_ms"]) >= safe_duration_ms and int(following["duration_ms"]) >= (
+            safe_duration_ms
+        )
+        transitions.append(can_transition)
+        if can_transition:
+            current["transition_to"] = {
+                "segment_id": str(following["segment_id"]),
+                "kind": "page_turn",
+                "duration_ms": duration_ms,
+            }
+        else:
+            reason = {
+                "from_segment_id": str(current["segment_id"]),
+                "to_segment_id": str(following["segment_id"]),
+                "reason": "source_segment_too_short",
+            }
+            fallback_reasons.append(reason)
+            current["transition_to"] = {**reason, "kind": "hard_cut"}
+    return transitions, fallback_reasons
+
+
+def _page_turn_filter_graph(
+    segment_durations_ms: list[int], transitions: list[bool], page_turn: PageTurnConfig
+) -> tuple[list[str], str, str]:
+    """Build the ffmpeg filter graph; returns (filter parts, final video label, final audio label)."""
+    filter_parts, video_label = _page_turn_video_filters(segment_durations_ms, transitions, page_turn.duration_ms)
+    audio_inputs = "".join(f"[{index}:a]" for index in range(len(segment_durations_ms)))
+    filter_parts.append(f"{audio_inputs}concat=n={len(segment_durations_ms)}:v=0:a=1[body_audio]")
+    audio_label = "body_audio"
+    if page_turn.sound_enabled and any(transitions):
+        filter_parts.extend(_page_turn_sound_filters(segment_durations_ms, transitions, page_turn.sound_volume))
+        audio_label = "page_turn_audio"
+    return filter_parts, video_label, audio_label
+
+
+def _page_turn_video_filters(
+    segment_durations_ms: list[int], transitions: list[bool], duration_ms: int
+) -> tuple[list[str], str]:
+    filter_parts: list[str] = []
+    page_labels: list[str] = []
+    for index in range(len(segment_durations_ms)):
+        label = f"segment{index}"
+        if index < len(transitions) and transitions[index]:
+            # Freeze the outgoing page so the wipe does not eat into its narration.
+            filter_parts.append(
+                f"[{index}:v]setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={duration_ms / 1000:.3f}[{label}]"
+            )
+        else:
+            filter_parts.append(f"[{index}:v]setpts=PTS-STARTPTS[{label}]")
+        page_labels.append(label)
+    current_label = page_labels[0]
+    elapsed_ms = segment_durations_ms[0]
+    for index, applies in enumerate(transitions, start=1):
+        next_label = page_labels[index]
+        output_label = f"joined{index}"
+        if applies:
+            filter_parts.append(
+                f"[{current_label}][{next_label}]xfade=transition=wipeleft:"
+                f"duration={duration_ms / 1000:.3f}:offset={elapsed_ms / 1000:.3f}[{output_label}]"
+            )
+        else:
+            filter_parts.append(f"[{current_label}][{next_label}]concat=n=2:v=1:a=0[{output_label}]")
+        current_label = output_label
+        elapsed_ms += segment_durations_ms[index]
+    return filter_parts, current_label
+
+
+def _page_turn_sound_filters(segment_durations_ms: list[int], transitions: list[bool], volume: float) -> list[str]:
+    """A short filtered pink-noise rustle at each page turn, mixed under the narration."""
+    filter_parts: list[str] = []
+    sound_labels: list[str] = []
+    elapsed_ms = segment_durations_ms[0]
+    for index, applies in enumerate(transitions):
+        if applies:
+            label = f"turn_sound{index}"
+            delay = max(0, elapsed_ms)
+            filter_parts.append(
+                f"anoisesrc=color=pink:sample_rate={SEGMENT_ENCODING['audio_rate']}:d=0.10,"
+                f"highpass=f=600,lowpass=f=3400,volume={volume:.3f},"
+                f"adelay={delay}|{delay}[{label}]"
+            )
+            sound_labels.append(label)
+        elapsed_ms += segment_durations_ms[index + 1]
+    mixed_inputs = "".join(f"[{label}]" for label in ["body_audio", *sound_labels])
+    filter_parts.append(
+        f"{mixed_inputs}amix=inputs={len(sound_labels) + 1}:duration=first:dropout_transition=0[page_turn_audio]"
+    )
+    return filter_parts
+
+
+def _page_turn_ffmpeg_command(
+    segment_paths: list[Path], filter_parts: list[str], video_label: str, audio_label: str, output_path: Path
+) -> list[str]:
+    command = ["ffmpeg", "-y"]
+    for segment_path in segment_paths:
+        command.extend(["-i", str(segment_path.resolve())])
+    command.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            f"[{video_label}]",
+            "-map",
+            f"[{audio_label}]",
+            "-r",
+            str(SEGMENT_ENCODING["fps"]),
+            "-c:v",
+            str(SEGMENT_ENCODING["video_codec"]),
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "1",
+            "-c:a",
+            str(SEGMENT_ENCODING["audio_codec"]),
+            "-ar",
+            str(SEGMENT_ENCODING["audio_rate"]),
+            "-ac",
+            str(SEGMENT_ENCODING["audio_channels"]),
+            "-pix_fmt",
+            str(SEGMENT_ENCODING["pixel_format"]),
+            str(output_path.resolve()),
+        ]
+    )
+    return command
 
 
 def _render_channel_intro_segment(

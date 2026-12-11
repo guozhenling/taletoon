@@ -67,13 +67,7 @@ def evaluate_automatic_quality_gate(
     locked_snapshot: Mapping[str, Any] | Any | None = None,
 ) -> dict[str, Any]:
     """Evaluate persisted automatic-production evidence; missing evidence fails closed."""
-    from taletoon.db.models import (
-        FairyTaleCharacterDesignSheet,
-        FairyTaleComicPage,
-        FairyTaleVisualVersion,
-        PicturebookProject,
-        StoryAdaptationRecord,
-    )
+    from taletoon.db.models import PicturebookProject
 
     project = session.execute(
         select(PicturebookProject).where(PicturebookProject.project_id == project_id)
@@ -88,8 +82,30 @@ def evaluate_automatic_quality_gate(
         return str(value) if value not in (None, "") else None
 
     locked_adaptation_id = locked("adaptation_id")
-    locked_episode_id = locked("episode_id")
-    locked_visual_version_id = locked("visual_version_id")
+    adaptation = _gate_adaptation(session, project_id, locked_adaptation_id)
+    if adaptation is None:
+        return {
+            "passed": False,
+            "stage": stage,
+            "issues": ["locked_adaptation_missing" if locked_adaptation_id else "confirmed_adaptation_missing"],
+        }
+    if stage in {"story", "storyboard"}:
+        issues = _story_gate_issues(session, adaptation, stage)
+    elif stage == "characters":
+        issues = _character_gate_issues(session, project_id, adaptation, locked("visual_version_id"))
+    elif stage == "comic_pages":
+        issues = _comic_page_gate_issues(
+            session, project_id, adaptation, locked("visual_version_id"), locked("episode_id")
+        )
+    else:
+        issues = ["unsupported_quality_gate_stage"]
+    return {"passed": not issues, "stage": stage, "issues": issues}
+
+
+def _gate_adaptation(session: Any, project_id: str, locked_adaptation_id: str | None) -> Any:
+    """The locked confirmed adaptation, or the current confirmed one when nothing is locked."""
+    from taletoon.db.models import StoryAdaptationRecord
+
     adaptation_query = (
         select(StoryAdaptationRecord)
         .where(StoryAdaptationRecord.project_id == project_id)
@@ -101,93 +117,97 @@ def evaluate_automatic_quality_gate(
         adaptation_query = adaptation_query.order_by(
             StoryAdaptationRecord.is_current.desc(), StoryAdaptationRecord.id.desc()
         ).limit(1)
-    adaptation = session.execute(adaptation_query).scalar_one_or_none()
-    if adaptation is None:
-        return {
-            "passed": False,
-            "stage": stage,
-            "issues": ["locked_adaptation_missing" if locked_adaptation_id else "confirmed_adaptation_missing"],
-        }
+    return session.execute(adaptation_query).scalar_one_or_none()
 
+
+def _story_gate_issues(session: Any, adaptation: Any, stage: str) -> list[str]:
     issues: list[str] = []
     quality_result = dict(adaptation.quality_result_json or {})
     fidelity_result = dict(adaptation.fidelity_result_json or {})
-    if stage in {"story", "storyboard"}:
-        if not fidelity_result:
-            fidelity_result = _repair_legacy_fidelity_result(session, adaptation)
-        if quality_result.get("blocked") is not False:
-            issues.append("adaptation_quality_not_explicitly_passed")
-        if fidelity_result.get("production_eligible") is not True:
-            issues.append("fidelity_not_explicitly_eligible")
-        if stage == "storyboard" and not adaptation.scene_beats_json:
-            issues.append("scene_beats_missing")
-    elif stage == "characters":
-        visual_query = (
-            select(FairyTaleVisualVersion)
-            .where(FairyTaleVisualVersion.project_id == project_id)
-            .where(FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id)
-            .where(FairyTaleVisualVersion.status == "approved")
-        )
-        if locked_visual_version_id:
-            visual_query = visual_query.where(FairyTaleVisualVersion.visual_version_id == locked_visual_version_id)
-        else:
-            visual_query = visual_query.limit(1)
-        visual = session.execute(visual_query).scalar_one_or_none()
-        if visual is None:
-            issues.append(
-                "locked_visual_version_missing" if locked_visual_version_id else "approved_visual_version_missing"
-            )
-        else:
-            sheets = (
-                session.execute(
-                    select(FairyTaleCharacterDesignSheet).where(
-                        FairyTaleCharacterDesignSheet.visual_version_id == visual.visual_version_id
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            if not sheets or any(sheet.status != "approved" or not sheet.asset_ids_json for sheet in sheets):
-                issues.append("approved_character_assets_missing")
-    elif stage == "comic_pages":
-        if locked_visual_version_id:
-            visual_ids = select(FairyTaleVisualVersion.visual_version_id).where(
-                FairyTaleVisualVersion.visual_version_id == locked_visual_version_id,
-                FairyTaleVisualVersion.project_id == project_id,
-                FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id,
-            )
-        else:
-            visual_ids = select(FairyTaleVisualVersion.visual_version_id).where(
-                FairyTaleVisualVersion.project_id == project_id,
-                FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id,
-            )
-        page_query = select(FairyTaleComicPage).where(FairyTaleComicPage.visual_version_id.in_(visual_ids))
-        if locked_episode_id:
-            page_query = page_query.where(FairyTaleComicPage.episode_id == locked_episode_id)
-        pages = session.execute(page_query).scalars().all()
-        if not pages or any(page.status != "confirmed" for page in pages):
-            issues.append("confirmed_comic_pages_missing")
-        if locked_episode_id:
-            episode_pages = (
-                session.execute(
-                    select(FairyTaleComicPage)
-                    .join(
-                        FairyTaleVisualVersion,
-                        FairyTaleVisualVersion.visual_version_id == FairyTaleComicPage.visual_version_id,
-                    )
-                    .where(FairyTaleComicPage.episode_id == locked_episode_id)
-                    .where(FairyTaleVisualVersion.project_id == project_id)
-                    .where(FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id)
-                    .where(FairyTaleComicPage.visual_version_id == locked_visual_version_id)
-                )
-                .scalars()
-                .all()
-            )
-            if not episode_pages or any(page.visual_version_id != locked_visual_version_id for page in episode_pages):
-                issues.append("locked_visual_version_mismatch")
+    if not fidelity_result:
+        fidelity_result = _repair_legacy_fidelity_result(session, adaptation)
+    if quality_result.get("blocked") is not False:
+        issues.append("adaptation_quality_not_explicitly_passed")
+    if fidelity_result.get("production_eligible") is not True:
+        issues.append("fidelity_not_explicitly_eligible")
+    if stage == "storyboard" and not adaptation.scene_beats_json:
+        issues.append("scene_beats_missing")
+    return issues
+
+
+def _character_gate_issues(
+    session: Any, project_id: str, adaptation: Any, locked_visual_version_id: str | None
+) -> list[str]:
+    from taletoon.db.models import FairyTaleCharacterDesignSheet, FairyTaleVisualVersion
+
+    visual_query = (
+        select(FairyTaleVisualVersion)
+        .where(FairyTaleVisualVersion.project_id == project_id)
+        .where(FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id)
+        .where(FairyTaleVisualVersion.status == "approved")
+    )
+    if locked_visual_version_id:
+        visual_query = visual_query.where(FairyTaleVisualVersion.visual_version_id == locked_visual_version_id)
     else:
-        issues.append("unsupported_quality_gate_stage")
-    return {"passed": not issues, "stage": stage, "issues": issues}
+        visual_query = visual_query.limit(1)
+    visual = session.execute(visual_query).scalar_one_or_none()
+    if visual is None:
+        return ["locked_visual_version_missing" if locked_visual_version_id else "approved_visual_version_missing"]
+    sheets = (
+        session.execute(
+            select(FairyTaleCharacterDesignSheet).where(
+                FairyTaleCharacterDesignSheet.visual_version_id == visual.visual_version_id
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not sheets or any(sheet.status != "approved" or not sheet.asset_ids_json for sheet in sheets):
+        return ["approved_character_assets_missing"]
+    return []
+
+
+def _comic_page_gate_issues(
+    session: Any,
+    project_id: str,
+    adaptation: Any,
+    locked_visual_version_id: str | None,
+    locked_episode_id: str | None,
+) -> list[str]:
+    from taletoon.db.models import FairyTaleComicPage, FairyTaleVisualVersion
+
+    issues: list[str] = []
+    visual_ids = select(FairyTaleVisualVersion.visual_version_id).where(
+        FairyTaleVisualVersion.project_id == project_id,
+        FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id,
+    )
+    if locked_visual_version_id:
+        visual_ids = visual_ids.where(FairyTaleVisualVersion.visual_version_id == locked_visual_version_id)
+    page_query = select(FairyTaleComicPage).where(FairyTaleComicPage.visual_version_id.in_(visual_ids))
+    if locked_episode_id:
+        page_query = page_query.where(FairyTaleComicPage.episode_id == locked_episode_id)
+    pages = session.execute(page_query).scalars().all()
+    if not pages or any(page.status != "confirmed" for page in pages):
+        issues.append("confirmed_comic_pages_missing")
+    if locked_episode_id:
+        episode_pages = (
+            session.execute(
+                select(FairyTaleComicPage)
+                .join(
+                    FairyTaleVisualVersion,
+                    FairyTaleVisualVersion.visual_version_id == FairyTaleComicPage.visual_version_id,
+                )
+                .where(FairyTaleComicPage.episode_id == locked_episode_id)
+                .where(FairyTaleVisualVersion.project_id == project_id)
+                .where(FairyTaleVisualVersion.adaptation_id == adaptation.adaptation_id)
+                .where(FairyTaleComicPage.visual_version_id == locked_visual_version_id)
+            )
+            .scalars()
+            .all()
+        )
+        if not episode_pages or any(page.visual_version_id != locked_visual_version_id for page in episode_pages):
+            issues.append("locked_visual_version_mismatch")
+    return issues
 
 
 _CHARACTER_ID_TOKEN_ALIASES = {

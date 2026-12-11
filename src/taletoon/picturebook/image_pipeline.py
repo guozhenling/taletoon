@@ -492,6 +492,9 @@ def _coerce_comic_snapshot(
     return normalize_delivery_config(language, config_snapshot)
 
 
+_PAGE_IMAGE_REFERENCE_MODE = "image_text_reference_sheet_v1"
+
+
 def generate_fairy_tale_page_image_node(
     session,
     *,
@@ -527,70 +530,29 @@ def generate_fairy_tale_page_image_node(
     ).scalar_one()
     node_key = f"page_image:{page.episode_id}:{comic_page_id}"
 
-    # Delivery variants share the confirmed visual page asset. Their
-    # idempotency keys are intentionally variant-scoped, so checking only the
-    # node key would regenerate the same paid image for Chinese delivery.
-    if page.image_asset_id and not force_regenerate:
-        shared_asset = session.execute(
-            select(PicturebookAsset).where(
-                PicturebookAsset.asset_id == page.image_asset_id,
-                PicturebookAsset.project_id == project_id,
-            )
-        ).scalar_one_or_none()
-        if shared_asset is not None:
-            report = record_fairy_tale_production_node_report(
-                session,
-                delivery_variant_id=delivery_variant_id,
-                episode_no=episode.episode_no,
-                node_type="comic_page_image",
-                node_key=node_key,
-                artifact_ids=[shared_asset.asset_id],
-                reused_asset_ids=[shared_asset.asset_id],
-                output_paths={"image": shared_asset.path},
-            )
-            return {
-                "status": report["status"],
-                "artifact_ids": [shared_asset.asset_id],
-                "reused_asset_ids": [shared_asset.asset_id],
-                "output_paths": {"image": shared_asset.path},
-                "report": report,
-            }
-
-    reused = find_reusable_asset(
+    reusable = _reusable_page_image(
         session,
-        idempotency_key,
+        page,
+        project_id=project_id,
         delivery_variant_id=delivery_variant_id,
+        idempotency_key=idempotency_key,
+        force_regenerate=force_regenerate,
     )
-    if reused is not None:
-        report = record_fairy_tale_production_node_report(
+    if reusable is not None:
+        return _page_image_node_result(
             session,
-            delivery_variant_id=delivery_variant_id,
-            episode_no=episode.episode_no,
-            node_type="comic_page_image",
-            node_key=node_key,
-            artifact_ids=[reused.asset_id],
-            reused_asset_ids=[reused.asset_id],
-            output_paths={"image": reused.path},
+            delivery_variant_id,
+            episode.episode_no,
+            node_key,
+            [reusable.asset_id],
+            [reusable.asset_id],
+            {"image": reusable.path},
         )
-        return {
-            "status": report["status"],
-            "artifact_ids": [reused.asset_id],
-            "reused_asset_ids": [reused.asset_id],
-            "output_paths": {"image": reused.path},
-            "report": report,
-        }
 
     project = get_picturebook_project(session, project_id)
     if project is None:
         raise ValueError("绘本项目不存在")
-    from taletoon.picturebook.comic_page_image_service import (
-        _call_provider,
-        _is_content_policy_violation,
-        _policy_safe_page_prompt,
-        _prompt,
-        _reference_asset_ids,
-        _reference_sheet_asset,
-    )
+    from taletoon.picturebook.comic_page_image_service import _prompt, _reference_asset_ids, _reference_sheet_asset
 
     image_settings = session.execute(
         select(ModelSetting).where(ModelSetting.model_type == "image")
@@ -599,7 +561,8 @@ def generate_fairy_tale_page_image_node(
     if contract is None or contract.expected_aspect_ratio != "16:9":
         raise ComicImageContractError("image_canvas_profile_missing")
     prompt, references = _prompt(session, page, visual, project_id=project_id)
-    page.reference_asset_ids_json = _reference_asset_ids(references)
+    reference_asset_ids = _reference_asset_ids(references)
+    page.reference_asset_ids_json = list(reference_asset_ids)
     reference_sheet_path, reference_hash = _reference_sheet_asset(
         session,
         project_id=project_id,
@@ -609,66 +572,17 @@ def generate_fairy_tale_page_image_node(
     # Reference metadata is durable before the provider waits, so concurrent
     # local production nodes do not retain SQLite's write lock across I/O.
     session.commit()
-    provider = provider or _default_image_provider_with_reference
-    # The composite sheet is the approved, labeled reference contract. Sending
-    # every individual source sheet expands provider similarity-policy exposure
-    # without adding identity information to the generation request.
-    reference_paths = [reference_sheet_path]
-    reference_mode = "image_text_reference_sheet_v1"
-    reference_fallback_reason: str | None = None
-    raw_image = None
-    last_error: Exception | None = None
-    for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
-        try:
-            try:
-                raw_image = _call_provider(
-                    provider,
-                    prompt,
-                    reference_image_path=reference_sheet_path,
-                    reference_image_paths=reference_paths,
-                    size=contract.requested_size,
-                    base_url=getattr(image_settings, "base_url", None) if image_settings is not None else None,
-                    model=getattr(image_settings, "model_name", None) if image_settings is not None else None,
-                )
-            except Exception as exc:
-                if not _is_content_policy_violation(exc):
-                    raise
-                # The provider can reject the descriptive names in a prompt
-                # even when the attached references are approved original
-                # design sheets. Retry with a policy-safe prompt while
-                # retaining those references so identity and canvas checks
-                # remain meaningful.
-                raw_image = _call_provider(
-                    provider,
-                    _policy_safe_page_prompt(prompt),
-                    reference_image_path=reference_sheet_path,
-                    reference_image_paths=reference_paths,
-                    size=contract.requested_size,
-                    base_url=getattr(image_settings, "base_url", None) if image_settings is not None else None,
-                    model=getattr(image_settings, "model_name", None) if image_settings is not None else None,
-                )
-            break
-        except Exception as exc:
-            last_error = exc
-            if attempt >= PICTUREBOOK_IMAGE_MAX_ATTEMPTS or not _is_retryable_image_error(exc):
-                raise
-    if raw_image is None:
-        raise last_error or ImageGenerationError("图片生成返回空结果")
+    raw_image = _request_page_image(
+        provider or _default_image_provider_with_reference, prompt, reference_sheet_path, contract, image_settings
+    )
     raw_audit = audit_raw_comic_image(raw_image, contract)
     if raw_audit["audit_status"] != "passed":
         raise ComicImageContractError(str(raw_audit["audit_code"]))
     rendered = resize_comic_image_without_crop(raw_image, contract)
     prefix = output_relative_dir.strip("/")
-    raw_stored = write_project_file(
-        project_id,
-        f"{prefix}/images/raw-page-{page.page_no:02d}.png" if prefix else f"images/raw-page-{page.page_no:02d}.png",
-        raw_image,
-    )
-    image_stored = write_project_file(
-        project_id,
-        f"{prefix}/images/page-{page.page_no:02d}.png" if prefix else f"images/page-{page.page_no:02d}.png",
-        rendered,
-    )
+    images_dir = f"{prefix}/images" if prefix else "images"
+    raw_stored = write_project_file(project_id, f"{images_dir}/raw-page-{page.page_no:02d}.png", raw_image)
+    image_stored = write_project_file(project_id, f"{images_dir}/page-{page.page_no:02d}.png", rendered)
     character_review: dict[str, object] | None = None
     if enforce_character_review:
         from taletoon.picturebook.comic_character_review import verify_page_character_identity
@@ -680,6 +594,21 @@ def generate_fairy_tale_page_image_node(
             references=references,
             reviewer=character_reviewer,
         )
+
+    def shared_metadata() -> dict[str, object]:
+        return {
+            "adaptation_id": adaptation.adaptation_id,
+            "visual_version_id": visual.visual_version_id,
+            "comic_page_id": page.comic_page_id,
+            "episode_id": page.episode_id,
+            "reference_mode": _PAGE_IMAGE_REFERENCE_MODE,
+            "reference_asset_ids": list(reference_asset_ids),
+            "reference_set_hash": reference_hash,
+            "delivery_variant_id": delivery_variant_id,
+            "idempotency_key": idempotency_key,
+            "output_relative_dir": prefix,
+        }
+
     raw_asset = create_picturebook_asset(
         session,
         project_id=project_id,
@@ -689,10 +618,7 @@ def generate_fairy_tale_page_image_node(
         provider="image_provider",
         prompt=prompt,
         metadata=comic_image_audit_metadata(
-            adaptation_id=adaptation.adaptation_id,
-            visual_version_id=visual.visual_version_id,
-            comic_page_id=page.comic_page_id,
-            episode_id=page.episode_id,
+            **shared_metadata(),
             asset_role=AssetType.RAW_IMAGE.value,
             requested_size=contract.requested_size,
             actual_size=raw_audit["actual_size"],
@@ -701,13 +627,7 @@ def generate_fairy_tale_page_image_node(
             fit_strategy=contract.fit_strategy,
             audit_status=raw_audit["audit_status"],
             audit_code=raw_audit["audit_code"],
-            provider_reference_asset_ids=_reference_asset_ids(references),
-            reference_set_hash=reference_hash,
-            reference_mode=reference_mode,
-            reference_asset_ids=_reference_asset_ids(references),
-            idempotency_key=idempotency_key,
-            delivery_variant_id=delivery_variant_id,
-            output_relative_dir=prefix,
+            provider_reference_asset_ids=list(reference_asset_ids),
         ),
     )
     image_asset = create_picturebook_asset(
@@ -719,55 +639,120 @@ def generate_fairy_tale_page_image_node(
         provider="image_provider",
         prompt=prompt,
         metadata=comic_asset_metadata(
-            adaptation_id=adaptation.adaptation_id,
-            visual_version_id=visual.visual_version_id,
-            comic_page_id=page.comic_page_id,
-            episode_id=page.episode_id,
+            **shared_metadata(),
             raw_asset_id=raw_asset.asset_id,
-            reference_mode=reference_mode,
-            reference_asset_ids=_reference_asset_ids(references),
-            reference_set_hash=reference_hash,
-            delivery_variant_id=delivery_variant_id,
-            idempotency_key=idempotency_key,
-            output_relative_dir=prefix,
             resolution={"width": contract.render_size[0], "height": contract.render_size[1]},
             character_review=character_review,
         ),
     )
-    if reference_fallback_reason:
-        raw_asset.asset_metadata = {
-            **(raw_asset.asset_metadata or {}),
-            "reference_fallback_reason": reference_fallback_reason,
-        }
-        image_asset.asset_metadata = {
-            **(image_asset.asset_metadata or {}),
-            "reference_fallback_reason": reference_fallback_reason,
-        }
-        session.flush()
     page.image_asset_id = image_asset.asset_id
     page.visual_audit_json = {
         "status": "passed",
         "code": "",
         "actual_size": raw_audit["actual_size"],
         "render_size": list(contract.render_size),
-        "reference_mode": reference_mode,
-        "reference_asset_ids": _reference_asset_ids(references),
+        "reference_mode": _PAGE_IMAGE_REFERENCE_MODE,
+        "reference_asset_ids": list(reference_asset_ids),
         "character_review": character_review or {"status": "not_required"},
     }
+    return _page_image_node_result(
+        session,
+        delivery_variant_id,
+        episode.episode_no,
+        node_key,
+        [image_asset.asset_id, raw_asset.asset_id],
+        [],
+        {"image": str(image_stored.path), "raw_image": str(raw_stored.path)},
+    )
+
+
+def _reusable_page_image(
+    session, page, *, project_id: str, delivery_variant_id: str, idempotency_key: str, force_regenerate: bool
+):
+    """The page's shared confirmed image, else an idempotent asset from an earlier run of this node."""
+    # Delivery variants share the confirmed visual page asset. Their
+    # idempotency keys are intentionally variant-scoped, so checking only the
+    # node key would regenerate the same paid image for Chinese delivery.
+    if page.image_asset_id and not force_regenerate:
+        shared_asset = session.execute(
+            select(PicturebookAsset).where(
+                PicturebookAsset.asset_id == page.image_asset_id,
+                PicturebookAsset.project_id == project_id,
+            )
+        ).scalar_one_or_none()
+        if shared_asset is not None:
+            return shared_asset
+    return find_reusable_asset(session, idempotency_key, delivery_variant_id=delivery_variant_id)
+
+
+def _page_image_node_result(
+    session,
+    delivery_variant_id: str,
+    episode_no: int,
+    node_key: str,
+    artifact_ids: list[str],
+    reused_asset_ids: list[str],
+    output_paths: dict[str, str],
+) -> dict[str, object]:
     report = record_fairy_tale_production_node_report(
         session,
         delivery_variant_id=delivery_variant_id,
-        episode_no=episode.episode_no,
+        episode_no=episode_no,
         node_type="comic_page_image",
         node_key=node_key,
-        artifact_ids=[image_asset.asset_id, raw_asset.asset_id],
-        reused_asset_ids=[],
-        output_paths={"image": str(image_stored.path), "raw_image": str(raw_stored.path)},
+        artifact_ids=artifact_ids,
+        reused_asset_ids=reused_asset_ids,
+        output_paths=output_paths,
     )
     return {
         "status": report["status"],
-        "artifact_ids": [image_asset.asset_id, raw_asset.asset_id],
-        "reused_asset_ids": [],
-        "output_paths": {"image": str(image_stored.path), "raw_image": str(raw_stored.path)},
+        "artifact_ids": artifact_ids,
+        "reused_asset_ids": reused_asset_ids,
+        "output_paths": output_paths,
         "report": report,
     }
+
+
+def _request_page_image(provider, prompt: str, reference_sheet_path: str, contract, image_settings) -> bytes:
+    """Call the provider with the composite reference sheet, retrying transient errors.
+
+    The composite sheet is the approved, labeled reference contract. Sending
+    every individual source sheet expands provider similarity-policy exposure
+    without adding identity information to the generation request.
+    """
+    from taletoon.picturebook.comic_page_image_service import (
+        _call_provider,
+        _is_content_policy_violation,
+        _policy_safe_page_prompt,
+    )
+
+    request = {
+        "reference_image_path": reference_sheet_path,
+        "reference_image_paths": [reference_sheet_path],
+        "size": contract.requested_size,
+        "base_url": getattr(image_settings, "base_url", None) if image_settings is not None else None,
+        "model": getattr(image_settings, "model_name", None) if image_settings is not None else None,
+    }
+    raw_image = None
+    last_error: Exception | None = None
+    for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
+        try:
+            try:
+                raw_image = _call_provider(provider, prompt, **request)
+            except Exception as exc:
+                if not _is_content_policy_violation(exc):
+                    raise
+                # The provider can reject the descriptive names in a prompt
+                # even when the attached references are approved original
+                # design sheets. Retry with a policy-safe prompt while
+                # retaining those references so identity and canvas checks
+                # remain meaningful.
+                raw_image = _call_provider(provider, _policy_safe_page_prompt(prompt), **request)
+            break
+        except Exception as exc:
+            last_error = exc
+            if attempt >= PICTUREBOOK_IMAGE_MAX_ATTEMPTS or not _is_retryable_image_error(exc):
+                raise
+    if raw_image is None:
+        raise last_error or ImageGenerationError("图片生成返回空结果")
+    return raw_image

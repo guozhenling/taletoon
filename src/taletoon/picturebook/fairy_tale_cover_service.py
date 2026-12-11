@@ -263,6 +263,56 @@ def _render_with_copy(raw: bytes, *, size: tuple[int, int], image_format: str) -
     return output.getvalue()
 
 
+_COVER_KINDS = ("landscape_opening", "portrait_platform")
+_COVER_REQUIREMENTS = [
+    "strict character reference identity",
+    "no text",
+    "no logos",
+    "no watermark",
+    "keep every head fully visible",
+    "keep faces and upper bodies inside the central 70 percent safe area",
+]
+_COVER_ASPECT_DIRECTION = {
+    "landscape_opening": "single full-bleed 16:9 story hook illustration showing one continuous dramatic moment with visible character action; no comic panels, no grid, no collage, no split screen, no storyboard layout, and no borders",
+    "portrait_platform": "vertical social cover composition, full bodies and heads visible with generous top margin",
+}
+
+
+@dataclass(frozen=True)
+class _CoverSpec:
+    kind: str
+    size: tuple[int, int]
+    image_format: str
+    extension: str
+    scene_reason: str
+
+
+_COVER_SPECS = (
+    _CoverSpec("landscape_opening", (1920, 1080), "PNG", "png", "highest_story_hook"),
+    _CoverSpec("portrait_platform", (1080, 1920), "JPEG", "jpg", "highest_confirmed_conflict"),
+)
+
+
+@dataclass(frozen=True)
+class _CoverJob:
+    """Everything one cover request needs that does not change between the two cover kinds."""
+
+    project_id: str
+    visual: FairyTaleVisualVersion
+    episode_id: str
+    chapter_key: str
+    chapter_run_id: str | None
+    chapter_beat: dict[str, Any] | None
+    panels_by_page: dict[str, list[FairyTaleComicPanel]]
+    title: str
+    hook: list[str]
+    force_landscape_regeneration: bool
+
+    @property
+    def is_odyssey_chapter(self) -> bool:
+        return self.chapter_key.startswith("odyssey-")
+
+
 def generate_fairy_tale_covers(
     session,
     *,
@@ -284,6 +334,63 @@ def generate_fairy_tale_covers(
     )
     if visual is None:
         raise CoverContractError("cover_visual_version_unapproved")
+    existing = _existing_valid_covers(session, project_id, visual_version_id, episode_id)
+    if force_landscape_regeneration:
+        existing.pop("landscape_opening", None)
+    if set(_COVER_KINDS).issubset(existing):
+        landscape = existing["landscape_opening"]
+        return CoverGenerationResult(
+            landscape_asset_id=landscape.asset_id,
+            portrait_asset_id=existing["portrait_platform"].asset_id,
+            selected_page_id=str((landscape.asset_metadata or {}).get("selected_storyboard_page_id") or ""),
+            reference_asset_ids=list((landscape.asset_metadata or {}).get("reference_asset_ids") or []),
+        )
+    pages, panels_by_page = _confirmed_pages_with_panels(session, episode_id, visual_version_id)
+    opening_page = select_landscape_intro_scene(pages, panels_by_page)
+    scene_pages = {"landscape_opening": opening_page, "portrait_platform": pages[-1]}
+    project = session.scalar(select(PicturebookProject).where(PicturebookProject.project_id == project_id))
+    if project is None:
+        raise CoverContractError("cover_project_missing")
+    chapter_key, chapter_run_id = _resolve_cover_chapter(
+        session, project, episode_id, visual_version_id, chapter_key, chapter_run_id
+    )
+    # Project title is the reliable source; Emperor-specific hook is retained for its agreed cover.
+    title = str((project.story_brief or {}).get("source_title_zh") or project.title or "童话故事").replace(
+        "童话漫画-", "", 1
+    )
+    job = _CoverJob(
+        project_id=project_id,
+        visual=visual,
+        episode_id=episode_id,
+        chapter_key=chapter_key,
+        chapter_run_id=chapter_run_id,
+        chapter_beat=_chapter_story_beat(session, project_id, chapter_key),
+        panels_by_page=panels_by_page,
+        title=title,
+        hook=["皇帝竟然没穿衣服？", "全城的人为什么都不敢说真话？"] if title == "皇帝的新装" else [],
+        force_landscape_regeneration=force_landscape_regeneration,
+    )
+    generated: dict[str, str] = {kind: asset.asset_id for kind, asset in existing.items()}
+    result_references: list[str] = []
+    for spec in _COVER_SPECS:
+        if spec.kind in existing:
+            continue
+        asset, result_references = _generate_cover(session, job, spec, scene_pages[spec.kind], provider)
+        generated[spec.kind] = asset.asset_id
+    session.flush()
+    landscape = session.scalar(
+        select(PicturebookAsset).where(PicturebookAsset.asset_id == generated["landscape_opening"])
+    )
+    references = result_references or list((landscape.asset_metadata or {}).get("reference_asset_ids") or [])
+    return CoverGenerationResult(
+        generated["landscape_opening"], generated["portrait_platform"], opening_page.comic_page_id, references
+    )
+
+
+def _existing_valid_covers(
+    session, project_id: str, visual_version_id: str, episode_id: str
+) -> dict[str, PicturebookAsset]:
+    """Newest cover per kind for this visual version and episode, if its file has a valid cover size."""
     existing: dict[str, PicturebookAsset] = {}
     for asset in session.scalars(
         select(PicturebookAsset).where(PicturebookAsset.project_id == project_id).order_by(PicturebookAsset.id.desc())
@@ -294,7 +401,7 @@ def generate_fairy_tale_covers(
             metadata.get("asset_role") != "fairy_tale_cover"
             or metadata.get("visual_version_id") != visual_version_id
             or metadata.get("episode_id") != episode_id
-            or kind not in {"landscape_opening", "portrait_platform"}
+            or kind not in _COVER_KINDS
             or kind in existing
         ):
             continue
@@ -305,17 +412,12 @@ def generate_fairy_tale_covers(
             valid_size = False
         if valid_size:
             existing[kind] = asset
-    if force_landscape_regeneration:
-        existing.pop("landscape_opening", None)
-    if {"landscape_opening", "portrait_platform"}.issubset(existing):
-        landscape = existing["landscape_opening"]
-        references = list((landscape.asset_metadata or {}).get("reference_asset_ids") or [])
-        return CoverGenerationResult(
-            landscape_asset_id=landscape.asset_id,
-            portrait_asset_id=existing["portrait_platform"].asset_id,
-            selected_page_id=str((landscape.asset_metadata or {}).get("selected_storyboard_page_id") or ""),
-            reference_asset_ids=references,
-        )
+    return existing
+
+
+def _confirmed_pages_with_panels(
+    session, episode_id: str, visual_version_id: str
+) -> tuple[list[FairyTaleComicPage], dict[str, list[FairyTaleComicPanel]]]:
     pages = session.scalars(
         select(FairyTaleComicPage)
         .where(
@@ -331,205 +433,185 @@ def generate_fairy_tale_covers(
     panels_by_page: dict[str, list[FairyTaleComicPanel]] = {}
     for panel in panels:
         panels_by_page.setdefault(panel.comic_page_id, []).append(panel)
-    opening_page = select_landscape_intro_scene(pages, panels_by_page)
-    portrait_page = pages[-1]
-    project = session.scalar(select(PicturebookProject).where(PicturebookProject.project_id == project_id))
-    if project is None:
-        raise CoverContractError("cover_project_missing")
+    return pages, panels_by_page
+
+
+def _resolve_cover_chapter(
+    session,
+    project: PicturebookProject,
+    episode_id: str,
+    visual_version_id: str,
+    chapter_key: str | None,
+    chapter_run_id: str | None,
+) -> tuple[str, str | None]:
+    """Use an explicit, validated series chapter run; otherwise fall back to the project's own source."""
     requested_chapter_key = str(chapter_key or "")
     requested_chapter_run_id = str(chapter_run_id or "")
     if bool(requested_chapter_key) != bool(requested_chapter_run_id):
         raise CoverContractError("cover_chapter_context_incomplete")
-    if requested_chapter_run_id:
-        chapter_run = session.scalar(
-            select(StorySeriesChapterRun).where(
-                StorySeriesChapterRun.run_id == requested_chapter_run_id,
-                StorySeriesChapterRun.project_id == project_id,
-            )
+    if not requested_chapter_run_id:
+        return str((project.story_brief or {}).get("source_id") or ""), None
+    chapter_run = session.scalar(
+        select(StorySeriesChapterRun).where(
+            StorySeriesChapterRun.run_id == requested_chapter_run_id,
+            StorySeriesChapterRun.project_id == project.project_id,
         )
-        if chapter_run is None or chapter_run.chapter_key != requested_chapter_key:
-            raise CoverContractError("cover_chapter_context_invalid")
-        if chapter_run.episode_id and chapter_run.episode_id != episode_id:
-            raise CoverContractError("cover_chapter_context_invalid")
-        if chapter_run.visual_version_id and chapter_run.visual_version_id != visual_version_id:
-            raise CoverContractError("cover_chapter_visual_version_mismatch")
-        chapter_key = requested_chapter_key
-        chapter_run_id = requested_chapter_run_id
-    else:
-        chapter_key = str((project.story_brief or {}).get("source_id") or "")
-        chapter_run_id = None
-    chapter_beat: dict[str, Any] | None = None
-    if chapter_key.startswith("odyssey-"):
-        adaptation = session.scalar(
-            select(StoryAdaptationRecord)
-            .where(
-                StoryAdaptationRecord.project_id == project_id,
-                StoryAdaptationRecord.source_id == chapter_key,
-                StoryAdaptationRecord.status == "confirmed",
-            )
-            .order_by(StoryAdaptationRecord.version.desc())
-        )
-        chapter_beat = select_chapter_story_beat(
-            chapter_key, list((adaptation.narrative_beats_json if adaptation else []) or [])
-        )
-    # Project title is the reliable source; Emperor-specific hook is retained for its agreed cover.
-    title = str((project.story_brief or {}).get("source_title_zh") or project.title or "童话故事").replace(
-        "童话漫画-", "", 1
     )
-    hook = ["皇帝竟然没穿衣服？", "全城的人为什么都不敢说真话？"] if title == "皇帝的新装" else []
-    generated: dict[str, str] = {kind: asset.asset_id for kind, asset in existing.items()}
-    result_references: list[str] = []
-    for kind, size, image_format, extension, scene_page in (
-        ("landscape_opening", (1920, 1080), "PNG", "png", opening_page),
-        ("portrait_platform", (1080, 1920), "JPEG", "jpg", portrait_page),
-    ):
-        if kind in existing:
-            continue
-        normalize_comic_page_character_ids(session, scene_page)
-        contract = resolve_page_character_contract(session, scene_page)
-        if chapter_key.startswith("odyssey-"):
-            required_forms = set(get_odyssey_chapter(chapter_key).required_forms)
-            chapter_reference_ids = [
-                str(value)
-                for sheet in session.scalars(
-                    select(FairyTaleCharacterDesignSheet).where(
-                        FairyTaleCharacterDesignSheet.visual_version_id == visual_version_id,
-                        FairyTaleCharacterDesignSheet.status == "approved",
-                    )
+    if chapter_run is None or chapter_run.chapter_key != requested_chapter_key:
+        raise CoverContractError("cover_chapter_context_invalid")
+    if chapter_run.episode_id and chapter_run.episode_id != episode_id:
+        raise CoverContractError("cover_chapter_context_invalid")
+    if chapter_run.visual_version_id and chapter_run.visual_version_id != visual_version_id:
+        raise CoverContractError("cover_chapter_visual_version_mismatch")
+    return requested_chapter_key, requested_chapter_run_id
+
+
+def _chapter_story_beat(session, project_id: str, chapter_key: str) -> dict[str, Any] | None:
+    if not chapter_key.startswith("odyssey-"):
+        return None
+    adaptation = session.scalar(
+        select(StoryAdaptationRecord)
+        .where(
+            StoryAdaptationRecord.project_id == project_id,
+            StoryAdaptationRecord.source_id == chapter_key,
+            StoryAdaptationRecord.status == "confirmed",
+        )
+        .order_by(StoryAdaptationRecord.version.desc())
+    )
+    return select_chapter_story_beat(chapter_key, list((adaptation.narrative_beats_json if adaptation else []) or []))
+
+
+def _cover_references(session, job: _CoverJob, contract: dict[str, Any]) -> list:
+    """Series chapters use the chapter's required character forms; other stories use the page contract."""
+    if job.is_odyssey_chapter:
+        required_forms = set(get_odyssey_chapter(job.chapter_key).required_forms)
+        chapter_reference_ids = [
+            str(value)
+            for sheet in session.scalars(
+                select(FairyTaleCharacterDesignSheet).where(
+                    FairyTaleCharacterDesignSheet.visual_version_id == job.visual.visual_version_id,
+                    FairyTaleCharacterDesignSheet.status == "approved",
                 )
-                if (sheet.character_id, sheet.form_key) in required_forms
-                for value in (sheet.asset_ids_json or {}).values()
-                if isinstance(value, str)
-            ]
-            references = validate_chapter_cover_references(
-                session,
-                project_id=project_id,
-                visual_version_id=visual_version_id,
-                chapter_key=chapter_key,
-                reference_asset_ids=chapter_reference_ids,
             )
-            missing = []
-        else:
-            references, missing = _character_reference_assets(
-                session,
-                project_id=project_id,
-                visual=visual,
-                needed=set(contract["reference_character_ids"]),
-                reference_forms=contract["required_character_forms"],
-            )
-        if missing or not references:
-            raise CoverContractError("cover_reference_missing: " + "、".join(missing))
-        reference_paths = [str(item["path"] if isinstance(item, dict) else item.path) for item in references]
-        result_references = [str(item["asset_id"] if isinstance(item, dict) else item.asset_id) for item in references]
-        if chapter_key.startswith("odyssey-"):
-            chapter_request = build_chapter_cover_request(
-                chapter_key=chapter_key,
-                chapter_run_id=chapter_run_id,
-                visual_version_id=visual_version_id,
-                reference_assets=references,
-            )
-            prompt = json.dumps(
-                {
-                    "kind": "fairy_tale_platform_cover",
-                    "style": visual.style_preset,
-                    "chapter_key": chapter_request.chapter_key,
-                    "chapter_run_id": chapter_request.chapter_run_id,
-                    "visual_version_id": chapter_request.visual_version_id,
-                    "chapter_fact_prompt": chapter_request.prompt,
-                    "chapter_beat": chapter_beat,
-                    "negative_prompt": chapter_request.negative_prompt,
-                    "reference_asset_ids": chapter_request.reference_asset_ids,
-                    "requirements": [
-                        "strict character reference identity",
-                        "no text",
-                        "no logos",
-                        "no watermark",
-                        "keep every head fully visible",
-                        "keep faces and upper bodies inside the central 70 percent safe area",
-                    ],
-                },
-                ensure_ascii=False,
-            )
-        else:
-            prompt = json.dumps(
-                {
-                    "kind": "fairy_tale_platform_cover",
-                    "style": visual.style_preset,
-                    "characters": contract["reference_character_ids"],
-                    "references": references,
-                    "requirements": [
-                        "strict character reference identity",
-                        "no text",
-                        "no logos",
-                        "no watermark",
-                        "keep every head fully visible",
-                        "keep faces and upper bodies inside the central 70 percent safe area",
-                    ],
-                },
-                ensure_ascii=False,
-            )
-        scene_actions = [panel.action for panel in panels_by_page.get(scene_page.comic_page_id, []) if panel.action]
-        aspect_prompt = {
-            "landscape_opening": "single full-bleed 16:9 story hook illustration showing one continuous dramatic moment with visible character action; no comic panels, no grid, no collage, no split screen, no storyboard layout, and no borders",
-            "portrait_platform": "vertical social cover composition, full bodies and heads visible with generous top margin",
-        }[kind]
-        request_prompt = json.dumps(
+            if (sheet.character_id, sheet.form_key) in required_forms
+            for value in (sheet.asset_ids_json or {}).values()
+            if isinstance(value, str)
+        ]
+        references = validate_chapter_cover_references(
+            session,
+            project_id=job.project_id,
+            visual_version_id=job.visual.visual_version_id,
+            chapter_key=job.chapter_key,
+            reference_asset_ids=chapter_reference_ids,
+        )
+        missing: list[str] = []
+    else:
+        references, missing = _character_reference_assets(
+            session,
+            project_id=job.project_id,
+            visual=job.visual,
+            needed=set(contract["reference_character_ids"]),
+            reference_forms=contract["required_character_forms"],
+        )
+    if missing or not references:
+        raise CoverContractError("cover_reference_missing: " + "、".join(missing))
+    return references
+
+
+def _cover_base_prompt(job: _CoverJob, contract: dict[str, Any], references: list) -> str:
+    if not job.is_odyssey_chapter:
+        return json.dumps(
             {
-                "base": json.loads(prompt),
-                "scene_page": scene_page.comic_page_id,
-                "scene_actions": scene_actions,
-                "aspect_direction": aspect_prompt,
+                "kind": "fairy_tale_platform_cover",
+                "style": job.visual.style_preset,
+                "characters": contract["reference_character_ids"],
+                "references": references,
+                "requirements": _COVER_REQUIREMENTS,
             },
             ensure_ascii=False,
         )
-        raw = _call_provider(
-            provider,
-            request_prompt,
-            reference_image_path=reference_paths[0],
-            reference_image_paths=reference_paths,
-            size=f"{size[0]}x{size[1]}",
-        )
-        rendered = _render_with_copy(raw, size=size, image_format=image_format)
-        filename = (
-            f"{kind}-regenerated.{extension}"
-            if kind == "landscape_opening" and force_landscape_regeneration
-            else f"{kind}.{extension}"
-        )
-        stored = write_project_file(project_id, f"covers/v{visual.version_no}/{episode_id}/{filename}", rendered)
-        asset = create_picturebook_asset(
-            session,
-            project_id=project_id,
-            asset_type=AssetType.IMAGE,
-            path=str(stored.path),
-            mime_type=f"image/{extension}",
-            provider="image_provider",
-            prompt=prompt,
-            metadata={
-                "asset_role": "fairy_tale_cover",
-                "cover_kind": kind,
-                "reference_asset_ids": result_references,
-                "selected_storyboard_page_id": scene_page.comic_page_id,
-                "cover_scene_reason": "highest_story_hook"
-                if kind == "landscape_opening"
-                else "highest_confirmed_conflict",
-                "visual_version_id": visual_version_id,
-                "episode_id": episode_id,
-                "aspect_ratio": f"{size[0]}:{size[1]}",
-                "image_width": size[0],
-                "image_height": size[1],
-                "overlay_text": False,
-                "cover_title": title,
-                "cover_copy": hook,
-                "chapter_key": chapter_key or None,
-                "chapter_run_id": chapter_run_id,
-            },
-        )
-        generated[kind] = asset.asset_id
-    session.flush()
-    landscape = session.scalar(
-        select(PicturebookAsset).where(PicturebookAsset.asset_id == generated["landscape_opening"])
+    chapter_request = build_chapter_cover_request(
+        chapter_key=job.chapter_key,
+        chapter_run_id=job.chapter_run_id,
+        visual_version_id=job.visual.visual_version_id,
+        reference_assets=references,
     )
-    references = result_references or list((landscape.asset_metadata or {}).get("reference_asset_ids") or [])
-    return CoverGenerationResult(
-        generated["landscape_opening"], generated["portrait_platform"], opening_page.comic_page_id, references
+    return json.dumps(
+        {
+            "kind": "fairy_tale_platform_cover",
+            "style": job.visual.style_preset,
+            "chapter_key": chapter_request.chapter_key,
+            "chapter_run_id": chapter_request.chapter_run_id,
+            "visual_version_id": chapter_request.visual_version_id,
+            "chapter_fact_prompt": chapter_request.prompt,
+            "chapter_beat": job.chapter_beat,
+            "negative_prompt": chapter_request.negative_prompt,
+            "reference_asset_ids": chapter_request.reference_asset_ids,
+            "requirements": _COVER_REQUIREMENTS,
+        },
+        ensure_ascii=False,
     )
+
+
+def _generate_cover(
+    session, job: _CoverJob, spec: _CoverSpec, scene_page: FairyTaleComicPage, provider
+) -> tuple[PicturebookAsset, list[str]]:
+    normalize_comic_page_character_ids(session, scene_page)
+    contract = resolve_page_character_contract(session, scene_page)
+    references = _cover_references(session, job, contract)
+    reference_paths = [str(item["path"] if isinstance(item, dict) else item.path) for item in references]
+    result_references = [str(item["asset_id"] if isinstance(item, dict) else item.asset_id) for item in references]
+    prompt = _cover_base_prompt(job, contract, references)
+    scene_actions = [panel.action for panel in job.panels_by_page.get(scene_page.comic_page_id, []) if panel.action]
+    request_prompt = json.dumps(
+        {
+            "base": json.loads(prompt),
+            "scene_page": scene_page.comic_page_id,
+            "scene_actions": scene_actions,
+            "aspect_direction": _COVER_ASPECT_DIRECTION[spec.kind],
+        },
+        ensure_ascii=False,
+    )
+    raw = _call_provider(
+        provider,
+        request_prompt,
+        reference_image_path=reference_paths[0],
+        reference_image_paths=reference_paths,
+        size=f"{spec.size[0]}x{spec.size[1]}",
+    )
+    rendered = _render_with_copy(raw, size=spec.size, image_format=spec.image_format)
+    filename = (
+        f"{spec.kind}-regenerated.{spec.extension}"
+        if spec.kind == "landscape_opening" and job.force_landscape_regeneration
+        else f"{spec.kind}.{spec.extension}"
+    )
+    stored = write_project_file(
+        job.project_id, f"covers/v{job.visual.version_no}/{job.episode_id}/{filename}", rendered
+    )
+    asset = create_picturebook_asset(
+        session,
+        project_id=job.project_id,
+        asset_type=AssetType.IMAGE,
+        path=str(stored.path),
+        mime_type=f"image/{spec.extension}",
+        provider="image_provider",
+        prompt=prompt,
+        metadata={
+            "asset_role": "fairy_tale_cover",
+            "cover_kind": spec.kind,
+            "reference_asset_ids": result_references,
+            "selected_storyboard_page_id": scene_page.comic_page_id,
+            "cover_scene_reason": spec.scene_reason,
+            "visual_version_id": job.visual.visual_version_id,
+            "episode_id": job.episode_id,
+            "aspect_ratio": f"{spec.size[0]}:{spec.size[1]}",
+            "image_width": spec.size[0],
+            "image_height": spec.size[1],
+            "overlay_text": False,
+            "cover_title": job.title,
+            "cover_copy": job.hook,
+            "chapter_key": job.chapter_key or None,
+            "chapter_run_id": job.chapter_run_id,
+        },
+    )
+    return asset, result_references

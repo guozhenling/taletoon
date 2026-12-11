@@ -471,64 +471,69 @@ class ProductionConfigSnapshot(_FrozenModel):
         payload: Mapping[str, Any] | None = None,
         voice_runtime: Any | None = None,
     ) -> ProductionConfigSnapshot:
+        """Merge project defaults, project settings, the request payload and the voice runtime (in that order)."""
         merged: dict[str, Any] = {}
         project_subtitle = getattr(project, "subtitle_config_json", None)
         if isinstance(project_subtitle, Mapping):
             merged.update(dict(project_subtitle))
-
         project_settings = getattr(project, "settings", None)
         if isinstance(project_settings, Mapping):
-            if isinstance(project_settings.get("subtitle"), Mapping):
-                merged["subtitle"] = dict(project_settings["subtitle"])
-            if isinstance(project_settings.get("concurrency"), Mapping):
-                merged["concurrency"] = dict(project_settings["concurrency"])
-            if isinstance(project_settings.get("retry"), Mapping):
-                merged["retry"] = dict(project_settings["retry"])
-            if "voice_volume" in project_settings:
-                merged["voice_volume"] = project_settings["voice_volume"]
-            if "bgm_volume" in project_settings:
-                merged["bgm_volume"] = project_settings["bgm_volume"]
-            if "bgm_asset_id" in project_settings:
-                merged["bgm_asset_id"] = project_settings["bgm_asset_id"]
-            if isinstance(project_settings.get("tts_style"), Mapping):
-                tts_style = project_settings["tts_style"]
-                if "voice" in tts_style:
-                    merged["voice"] = tts_style["voice"]
-                if "speed" in tts_style:
-                    merged["speed"] = tts_style["speed"]
-
+            merged.update(_project_settings_overrides(project_settings))
         if getattr(project, "aspect_ratio", None) is not None:
             merged["aspect_ratio"] = project.aspect_ratio
 
         explicit_mode = _extract_explicit_subtitle_mode(payload)
         if payload:
-            payload_data = dict(payload)
-            if (
-                isinstance(payload_data.get("voice"), Mapping)
-                and merged.get("voice") is not None
-                and not isinstance(merged.get("voice"), Mapping)
-                and "voice" not in payload_data["voice"]
-            ):
-                payload_data["voice"] = {
-                    "voice": merged["voice"],
-                    **payload_data["voice"],
-                }
-            merged.update(payload_data)
-
+            _merge_request_payload(merged, payload)
         if voice_runtime is not None:
-            merged_voice = dict(merged.get("voice") or {}) if isinstance(merged.get("voice"), Mapping) else {}
-            if merged.get("voice") is not None and not isinstance(merged.get("voice"), Mapping):
-                merged_voice["voice"] = merged["voice"]
-            runtime_payload = _voice_runtime_payload(voice_runtime)
-            merged_voice.update(runtime_payload)
-            merged["voice"] = merged_voice
-
+            _merge_voice_runtime(merged, voice_runtime)
         if _normalize_language(language) == "zh" and explicit_mode is None:
+            # Chinese deliveries choose their own subtitle mode unless the request set one.
             merged.pop("subtitle_mode", None)
             if isinstance(merged.get("subtitle"), dict):
                 merged["subtitle"] = {key: value for key, value in merged["subtitle"].items() if key != "mode"}
-
         return normalize_delivery_config(language, merged)
+
+
+_PROJECT_MAPPING_SETTINGS = ("subtitle", "concurrency", "retry")
+_PROJECT_SCALAR_SETTINGS = ("voice_volume", "bgm_volume", "bgm_asset_id")
+
+
+def _project_settings_overrides(project_settings: Mapping[str, Any]) -> dict[str, Any]:
+    overrides: dict[str, Any] = {}
+    for key in _PROJECT_MAPPING_SETTINGS:
+        if isinstance(project_settings.get(key), Mapping):
+            overrides[key] = dict(project_settings[key])
+    for key in _PROJECT_SCALAR_SETTINGS:
+        if key in project_settings:
+            overrides[key] = project_settings[key]
+    tts_style = project_settings.get("tts_style")
+    if isinstance(tts_style, Mapping):
+        for key in ("voice", "speed"):
+            if key in tts_style:
+                overrides[key] = tts_style[key]
+    return overrides
+
+
+def _merge_request_payload(merged: dict[str, Any], payload: Mapping[str, Any]) -> None:
+    """Request fields win; a partial voice mapping keeps the project's plain voice name."""
+    payload_data = dict(payload)
+    if (
+        isinstance(payload_data.get("voice"), Mapping)
+        and merged.get("voice") is not None
+        and not isinstance(merged.get("voice"), Mapping)
+        and "voice" not in payload_data["voice"]
+    ):
+        payload_data["voice"] = {"voice": merged["voice"], **payload_data["voice"]}
+    merged.update(payload_data)
+
+
+def _merge_voice_runtime(merged: dict[str, Any], voice_runtime: Any) -> None:
+    merged_voice = dict(merged.get("voice") or {}) if isinstance(merged.get("voice"), Mapping) else {}
+    if merged.get("voice") is not None and not isinstance(merged.get("voice"), Mapping):
+        merged_voice["voice"] = merged["voice"]
+    merged_voice.update(_voice_runtime_payload(voice_runtime))
+    merged["voice"] = merged_voice
 
 
 class _DeliveryConfigPayload(BaseModel):
