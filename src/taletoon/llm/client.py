@@ -12,6 +12,9 @@ that return parsed JSON.
 from __future__ import annotations
 
 import json
+import logging
+import random
+import time
 from typing import Any
 
 import httpx
@@ -21,6 +24,68 @@ from taletoon.config import Settings
 
 class LLMError(RuntimeError):
     """Raised when the LLM proxy returns an unusable response."""
+
+
+logger = logging.getLogger(__name__)
+
+# Gateway hiccups (502/504, rate limits, dropped connections) were the largest single cause of
+# failed planning runs. They are retried with exponential backoff; client errors are not.
+RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+MAX_RETRIES = 3
+# A read timeout already cost up to ``timeout`` seconds, so it is retried at most once.
+MAX_TIMEOUT_RETRIES = 1
+_BACKOFF_BASE_SECONDS = 1.0
+_BACKOFF_CAP_SECONDS = 30.0
+_sleep = time.sleep  # patched in tests
+
+
+def _retry_delay(attempt: int, response: httpx.Response | None = None) -> float:
+    retry_after = response.headers.get("retry-after") if response is not None else None
+    if retry_after:
+        try:
+            return min(_BACKOFF_CAP_SECONDS, max(0.0, float(retry_after)))
+        except ValueError:
+            pass
+    return min(_BACKOFF_CAP_SECONDS, _BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)) * random.uniform(0.8, 1.2)
+
+
+def _post_with_retries(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float,
+    max_retries: int,
+    transport: httpx.BaseTransport | None,
+) -> Any:
+    attempt = 0
+    timeouts = 0
+    while True:
+        attempt += 1
+        response: httpx.Response | None = None
+        try:
+            # trust_env=False: do NOT pick up the OS system proxy (on macOS this reads
+            # the scutil proxy config, which often points at a local Clash/V2Ray on
+            # :7890 that may be down → spurious "Connection refused").
+            with httpx.Client(timeout=timeout, follow_redirects=True, trust_env=False, transport=transport) as client:
+                response = client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPStatusError as exc:
+            retryable = exc.response.status_code in RETRYABLE_STATUS_CODES
+            error: Exception = exc
+        except httpx.TimeoutException as exc:
+            timeouts += 1
+            retryable = timeouts <= MAX_TIMEOUT_RETRIES
+            error = exc
+        except httpx.TransportError as exc:
+            retryable = True
+            error = exc
+        if not retryable or attempt > max_retries:
+            raise error
+        delay = _retry_delay(attempt, response)
+        logger.warning("LLM request failed (%s); retry %d/%d in %.1fs", error, attempt, max_retries, delay)
+        _sleep(delay)
 
 
 def _settings() -> Settings:
@@ -35,9 +100,12 @@ def chat(
     temperature: float = 0.3,
     settings: Settings | None = None,
     timeout: float = 120.0,
+    max_retries: int = MAX_RETRIES,
+    transport: httpx.BaseTransport | None = None,
 ) -> str:
     """Call the OpenAI-compatible chat endpoint. Returns the assistant text content.
 
+    Transient gateway errors are retried (see ``RETRYABLE_STATUS_CODES``).
     Raises ``LLMError`` on missing key, HTTP failure, or empty content.
     """
     s = settings or _settings()
@@ -56,15 +124,14 @@ def chat(
     }
 
     try:
-        # trust_env=False: do NOT pick up the OS system proxy (on macOS this reads
-        # the scutil proxy config, which often points at a local Clash/V2Ray on
-        # :7890 that may be down → spurious "Connection refused"). The LLM proxy
-        # endpoint is directly reachable; explicit HTTPS_PROXY env still works via
-        # the explicit-client path if ever needed. Matches curl's default behavior.
-        with httpx.Client(timeout=timeout, follow_redirects=True, trust_env=False) as client:
-            resp = client.post(s.llm_base_url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        data = _post_with_retries(
+            s.llm_base_url,
+            headers=headers,
+            payload=payload,
+            timeout=timeout,
+            max_retries=max_retries,
+            transport=transport,
+        )
     except httpx.HTTPError as exc:
         raise LLMError(f"LLM 请求失败：{exc}") from exc
     except ValueError as exc:
