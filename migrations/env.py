@@ -13,7 +13,10 @@ config = context.config
 
 # Managed deployments use the same DATABASE_URL contract as the application;
 # without this Alembic silently migrates the repository's default SQLite file.
-database_url = os.getenv("DATABASE_URL")
+# Callers that drive Alembic in-process (tests, tooling) can pass an explicit
+# URL via ``config.attributes["database_url"]`` instead of repointing the
+# process-wide DATABASE_URL, which background threads may read concurrently.
+database_url = config.attributes.get("database_url") or os.getenv("DATABASE_URL")
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url)
 

@@ -12,12 +12,15 @@ def _config(database_url: str) -> Config:
     config = Config(str(ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(ROOT / "migrations"))
     config.set_main_option("sqlalchemy.url", database_url)
+    # Passed explicitly rather than via DATABASE_URL: a background task thread
+    # left over from an earlier test could otherwise read the env var and
+    # create_all() on this database mid-upgrade ("table already exists").
+    config.attributes["database_url"] = database_url
     return config
 
 
-def test_migrations_upgrade_and_match_models(tmp_path: Path, monkeypatch) -> None:
+def test_migrations_upgrade_and_match_models(tmp_path: Path) -> None:
     database_url = f"sqlite:///{tmp_path / 'migrated.db'}"
-    monkeypatch.setenv("DATABASE_URL", database_url)
     config = _config(database_url)
 
     command.upgrade(config, "head")
