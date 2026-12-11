@@ -1655,6 +1655,79 @@ def test_comic_page_rejects_ambiguous_character_forms_before_provider(tmp_path, 
         assert result["failed_page_details"][0]["code"] == "character_contract_invalid"
 
 
+def _seed_single_hero_page(session: Session, tmp_path: Path) -> None:
+    """One confirmed page with one recurring, approved hero reference sheet."""
+    session.add(PicturebookProject(project_id="project", title="故事", target_word=""))
+    session.add(
+        FairyTaleVisualVersion(
+            visual_version_id="visual",
+            project_id="project",
+            adaptation_id="adaptation",
+            version_no=1,
+            style_preset="storybook_comic_v1",
+            status="approved",
+            design_spec_json={},
+        )
+    )
+    image_path = tmp_path / "hero.png"
+    image_path.write_bytes(VALID_LANDSCAPE)
+    session.add(
+        PicturebookAsset(
+            asset_id="hero-asset",
+            project_id="project",
+            asset_type="image",
+            path=str(image_path),
+            asset_metadata=comic_asset_metadata(
+                adaptation_id="adaptation",
+                visual_version_id="visual",
+                character_id="hero",
+                form_key="default",
+            ),
+        )
+    )
+    session.add(
+        FairyTaleCharacterDesignSheet(
+            sheet_id="hero-sheet",
+            visual_version_id="visual",
+            character_id="hero",
+            form_key="default",
+            is_recurring=True,
+            design_spec_json={"name": "Hero"},
+            asset_ids_json={"sheet": "hero-asset"},
+            status="approved",
+        )
+    )
+    session.add(
+        FairyTaleComicPage(
+            comic_page_id="page",
+            episode_id="episode",
+            visual_version_id="visual",
+            page_no=1,
+            layout_template="stacked_double",
+            status="confirmed",
+        )
+    )
+    session.add(
+        FairyTaleComicPanel(
+            panel_id="panel",
+            comic_page_id="page",
+            panel_no=1,
+            crop_rect_json={"x": 0, "y": 0, "width": 1, "height": 1},
+            character_ids_json=["hero"],
+            action="主角出现",
+            state_snapshot_json={
+                "character_contract": {
+                    "required_character_ids": ["hero"],
+                    "forbidden_character_ids": [],
+                    "background_extras": "none",
+                    "scene_role": "arrival",
+                },
+            },
+        )
+    )
+    session.commit()
+
+
 def test_comic_page_policy_safe_retry_uses_nested_character_contract(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     engine = create_engine("sqlite://", future=True)
@@ -1668,75 +1741,7 @@ def test_comic_page_policy_safe_retry_uses_nested_character_contract(tmp_path, m
         return VALID_LANDSCAPE
 
     with Session(engine) as session:
-        session.add(PicturebookProject(project_id="project", title="故事", target_word=""))
-        session.add(
-            FairyTaleVisualVersion(
-                visual_version_id="visual",
-                project_id="project",
-                adaptation_id="adaptation",
-                version_no=1,
-                style_preset="storybook_comic_v1",
-                status="approved",
-                design_spec_json={},
-            )
-        )
-        image_path = tmp_path / "hero.png"
-        image_path.write_bytes(VALID_LANDSCAPE)
-        session.add(
-            PicturebookAsset(
-                asset_id="hero-asset",
-                project_id="project",
-                asset_type="image",
-                path=str(image_path),
-                asset_metadata=comic_asset_metadata(
-                    adaptation_id="adaptation",
-                    visual_version_id="visual",
-                    character_id="hero",
-                    form_key="default",
-                ),
-            )
-        )
-        session.add(
-            FairyTaleCharacterDesignSheet(
-                sheet_id="hero-sheet",
-                visual_version_id="visual",
-                character_id="hero",
-                form_key="default",
-                is_recurring=True,
-                design_spec_json={"name": "Hero"},
-                asset_ids_json={"sheet": "hero-asset"},
-                status="approved",
-            )
-        )
-        session.add(
-            FairyTaleComicPage(
-                comic_page_id="page",
-                episode_id="episode",
-                visual_version_id="visual",
-                page_no=1,
-                layout_template="stacked_double",
-                status="confirmed",
-            )
-        )
-        session.add(
-            FairyTaleComicPanel(
-                panel_id="panel",
-                comic_page_id="page",
-                panel_no=1,
-                crop_rect_json={"x": 0, "y": 0, "width": 1, "height": 1},
-                character_ids_json=["hero"],
-                action="主角出现",
-                state_snapshot_json={
-                    "character_contract": {
-                        "required_character_ids": ["hero"],
-                        "forbidden_character_ids": [],
-                        "background_extras": "none",
-                        "scene_role": "arrival",
-                    },
-                },
-            )
-        )
-        session.commit()
+        _seed_single_hero_page(session, tmp_path)
 
         result = generate_comic_page_images(
             session,
@@ -1752,6 +1757,40 @@ def test_comic_page_policy_safe_retry_uses_nested_character_contract(tmp_path, m
         assert '"asset_id": "hero-asset"' in received[0]
         assert "original fictional" in received[1]
         assert "character_reference_assets" not in received[1]
+
+
+def test_reference_mode_is_reset_when_a_later_attempt_uses_the_reference_sheet(tmp_path, monkeypatch) -> None:
+    """A degraded first attempt must not leave its mode on an image the reference request produced."""
+    monkeypatch.chdir(tmp_path)
+    engine = create_engine("sqlite://", future=True)
+    Base.metadata.create_all(engine)
+    received: list[str] = []
+
+    def provider(prompt: str, **kwargs) -> bytes:  # noqa: ANN003
+        received.append(prompt)
+        if len(received) == 1:
+            raise ImageGenerationError('HTTP 400 from image API: {"error":{"code":"content_policy_violation"}}')
+        if len(received) == 2:
+            raise TimeoutError("image request timed out")
+        return VALID_LANDSCAPE
+
+    with Session(engine) as session:
+        _seed_single_hero_page(session, tmp_path)
+        result = generate_comic_page_images(
+            session,
+            project_id="project",
+            adaptation_id="adaptation",
+            visual_version_id="visual",
+            episode_id="episode",
+            provider=provider,
+        )
+
+        assert result["generated"] == 1
+        assert len(received) == 3
+        assert '"asset_id": "hero-asset"' in received[2]
+        asset = session.query(PicturebookAsset).filter_by(asset_id=result["asset_ids"][0]).one()
+        assert asset.asset_metadata["reference_mode"] == "image_text_reference_sheet_v1"
+        assert "reference_fallback_reason" not in asset.asset_metadata
 
 
 def test_comic_page_image_repairs_elder_alias_before_reference_lookup(tmp_path, monkeypatch) -> None:

@@ -669,7 +669,7 @@ class _ComicImageResponse:
 
 @dataclass
 class _ReferenceMode:
-    """Which reference strategy produced the image. Deliberately kept across retry attempts."""
+    """Which reference strategy produced the image on the current attempt."""
 
     mode: str = "image_text_reference_sheet_v1"
     fallback_reason: str | None = None
@@ -860,6 +860,8 @@ def _request_comic_page_image(provider, prepared: _PreparedComicPage, run: _Comi
     raw_image = None
     reference = _ReferenceMode()
     for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
+        # Each attempt starts from the reference-sheet request, so its mode must too.
+        reference = _ReferenceMode()
         _report(
             progress,
             "info",
