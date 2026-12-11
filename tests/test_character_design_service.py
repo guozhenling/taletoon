@@ -66,8 +66,8 @@ def test_generates_single_three_view_sheet_before_visual_version_approval() -> N
         assert len(calls) == 2
         assert {sheet.form_key for sheet in sheets} == {"frog", "prince"}
         assert all(set(sheet.asset_ids_json) == {"sheet"} for sheet in sheets)
-        assert all("front view, side view, and back view" in prompt for prompt in calls)
-        assert all("horizontal landscape 16:9" in prompt for prompt in calls)
+        assert all("front, side and back views" in prompt for prompt in calls)
+        assert all("16:9 turnaround sheet" in prompt for prompt in calls)
         assets = session.query(PicturebookAsset).filter_by(asset_type="image").all()
         assert len(assets) == 2
         for asset in assets:
@@ -119,7 +119,9 @@ def test_character_design_generation_uses_autonomous_visual_directions() -> None
         assert sheet.design_spec_json["character_visual_direction"] == "small blue overalls and round silhouettes"
         assert all("watercolor paper texture" in prompt for prompt in calls)
         assert all("small blue overalls and round silhouettes" in prompt for prompt in calls)
-        assert all("report-17" in prompt for prompt in calls)
+        # The report id is provenance metadata, not something to show the image model.
+        assert sheet.design_spec_json["reference_report_id"] == "report-17"
+        assert not any("report-17" in prompt for prompt in calls)
 
 
 def test_retries_only_selected_character_design_sheet() -> None:
@@ -163,7 +165,7 @@ def test_retries_only_selected_character_design_sheet() -> None:
 
         assert result["generated"] == 1
         assert len(calls) == 1
-        assert all("pig_two" in prompt for prompt in calls)
+        assert all("Pig Two" in prompt for prompt in calls)  # English prompt name for a Chinese display name
 
 
 def test_retries_only_selected_character_design_sheet_id() -> None:
@@ -213,8 +215,8 @@ def test_retries_only_selected_character_design_sheet_id() -> None:
 
         assert result["generated"] == 1
         assert len(calls) == 1
-        assert f"form: {sheets[0].form_key}." in calls[0]
-        assert f"form: {sheets[1].form_key}." not in calls[0]
+        assert f"Form: {sheets[0].form_key} " in calls[0]
+        assert f"Form: {sheets[1].form_key} " not in calls[0]
 
 
 def test_character_design_generation_records_provider_failure_details() -> None:

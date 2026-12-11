@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-ADAPTATION_PROMPT_VERSION = "fairy_tale_v3_adaptation_v1"
+ADAPTATION_PROMPT_VERSION = "fairy_tale_v3_adaptation_v2"
 EPISODE_PROMPT_VERSION = "fairy_tale_v3_episode_v1"
 STORYBOARD_PROMPT_VERSION = "fairy_tale_v3_storyboard_v1"
 QUALITY_REVIEW_PROMPT_VERSION = "fairy_tale_v3_quality_review_v1"
@@ -77,8 +77,13 @@ def build_adaptation_prompt(
         "adaptation_strength 只能影响适龄措辞和叙述紧凑度，不能删除、改写或颠倒来源剧情节点。\n"
         + source_compaction_notice
         + '输出 JSON schema: {"full_synopsis": str, "story_map": [{"beat_id": str, "summary": str, "order": int}], '
-        '"character_bible": [{"character_id": str, "name": str, "goal": str, "role": str}]}。'
+        '"character_bible": [{"character_id": str, "name": str, "goal": str, "role": str, '
+        '"appearance": {"kind": "person|creature|object", "age": str, "build": str, "face_and_hair": str, '
+        '"outfit": str, "palette": [str], "signature_props": [str], "distinctive_features": str}}]}。'
         "story_map 必须覆盖全部来源节点；每个 summary 只写 1-2 句、最多 120 字，不能省略节点。"
+        "appearance 是该角色贯穿全片的唯一标准外貌，供角色设定图和每一页漫画共用：用简洁具体、可直接画出的英文描述，"
+        "符合故事的时代与地域、适合儿童观看；palette 给 3-4 个主色，signature_props 最多 2 件；"
+        "物品角色（如神灯、戒指）kind 为 object，只描述形状、材质和颜色；不要写镜头、动作或情绪。"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

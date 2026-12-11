@@ -148,6 +148,75 @@ class FairyTaleSource(BaseModel):
         return beats
 
 
+CHARACTER_KINDS = ("person", "creature", "object")
+# Placeholder written by older visual versions instead of a real costume.
+LEGACY_WARDROBE_PLACEHOLDER = "待确认的固定服装"
+
+
+class CharacterAppearance(BaseModel):
+    """Canonical, drawable look of one character, shared by its design sheet and every page.
+
+    Every field is optional: older adaptations and deterministic fallbacks have no
+    appearance, and the image prompts then ask for an original, simple design.
+    """
+
+    kind: str = "person"
+    age: str = ""
+    build: str = ""
+    face_and_hair: str = ""
+    outfit: str = ""
+    palette: list[str] = Field(default_factory=list)
+    signature_props: list[str] = Field(default_factory=list)
+    distinctive_features: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tolerate_model_output(cls, value: Any) -> Any:
+        """LLM output is advisory: coerce loose shapes instead of failing the whole adaptation."""
+        if not isinstance(value, dict):
+            return {}
+        cleaned: dict[str, Any] = {}
+        for key in ("age", "build", "face_and_hair", "outfit", "distinctive_features"):
+            text = value.get(key)
+            if text is not None and not isinstance(text, (dict, list)):
+                cleaned[key] = str(text).strip()
+        for key in ("palette", "signature_props"):
+            items = value.get(key)
+            if isinstance(items, str):
+                items = [part for part in items.replace(";", ",").split(",")]
+            if isinstance(items, list):
+                cleaned[key] = [str(item).strip() for item in items if str(item).strip()][:6]
+        kind = str(value.get("kind") or "person").strip().lower()
+        cleaned["kind"] = kind if kind in CHARACTER_KINDS else "person"
+        return cleaned
+
+    def is_empty(self) -> bool:
+        return not any(
+            (
+                self.age,
+                self.build,
+                self.face_and_hair,
+                self.outfit,
+                self.palette,
+                self.signature_props,
+                self.distinctive_features,
+            )
+        )
+
+    def describe(self) -> str:
+        """One compact English description, e.g. for a page prompt's cast list."""
+        parts = [
+            self.age,
+            self.build,
+            self.face_and_hair,
+            f"wearing {self.outfit}" if self.outfit and self.kind != "object" else self.outfit,
+            f"colours: {', '.join(self.palette)}" if self.palette else "",
+            f"always with {', '.join(self.signature_props)}" if self.signature_props else "",
+            self.distinctive_features,
+        ]
+        return "; ".join(part for part in parts if part)
+
+
 class AdaptationCharacter(BaseModel):
     character_id: str
     name: str
@@ -156,6 +225,12 @@ class AdaptationCharacter(BaseModel):
     canonical_character_id: str = ""
     aliases: list[str] = Field(default_factory=list)
     is_recurring: bool = True
+    appearance: CharacterAppearance = Field(default_factory=CharacterAppearance)
+
+    @field_validator("appearance", mode="before")
+    @classmethod
+    def _appearance_or_empty(cls, value: Any) -> Any:
+        return value if isinstance(value, (dict, CharacterAppearance)) else {}
 
 
 class StoryMapNode(BaseModel):

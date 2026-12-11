@@ -26,16 +26,14 @@ from taletoon.db.models import (
     StoryboardFrameRecord,
     StoryEpisodeRecord,
 )
+from taletoon.picturebook.character_design_prompts import character_kind, identity_locks
 from taletoon.picturebook.comic_text_quality import validate_chinese_track, validate_english_track
-from taletoon.picturebook.fairy_tale_models import ComicPageDraft, ComicPageStatus
+from taletoon.picturebook.fairy_tale_models import CharacterAppearance, ComicPageDraft, ComicPageStatus
 from taletoon.picturebook.image_pipeline import ComicImageContractError
 from taletoon.picturebook.repositories import create_picturebook_asset
+from taletoon.picturebook.visual_style import COMIC_STYLE_PRESETS
 
-STYLE_PRESETS = {
-    "european_fairy_tale_comic_v1",
-    "storybook_comic_v1",
-    "japanese_kids_comic_v1",
-}
+STYLE_PRESETS = COMIC_STYLE_PRESETS
 
 LEGACY_CHARACTER_VIEW_KEYS = {"front", "side", "back"}
 _CHARACTER_NAME_STOP_WORDS = {"the", "of", "and", "a", "an", "to", "in", "on", "for"}
@@ -123,15 +121,19 @@ def create_visual_version(
             continue
         character["forms"] = list(dict.fromkeys(_forms(character) + sorted(requested_forms.get(character_id, set()))))
         for form_key in _forms(character):
+            appearance = CharacterAppearance.model_validate(character.get("appearance") or {})
+            kind = character_kind(character, appearance)
             spec = {
                 "name": character.get("name", character_id),
                 "role": character.get("role", ""),
                 "goal": character.get("goal", ""),
                 "views": ["front", "side", "back"],
-                "wardrobe": "待确认的固定服装",
-                "props": [],
-                "palette": [],
-                "forbidden_changes": ["face", "hairstyle", "body proportion", "wardrobe"],
+                "kind": kind,
+                "appearance": appearance.model_dump(),
+                "wardrobe": appearance.outfit,
+                "props": list(appearance.signature_props),
+                "palette": list(appearance.palette),
+                "forbidden_changes": list(identity_locks(kind)),
                 "form_key": form_key,
                 "visual_style": visual_style,
                 "character_visual_direction": character_visual_direction,

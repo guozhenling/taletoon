@@ -11,6 +11,7 @@ from taletoon.db.workbench_repositories import (
     append_workbench_task_event,
     update_workbench_task,
 )
+from taletoon.picturebook.fairy_tale_prompts import ADAPTATION_PROMPT_VERSION
 from taletoon.picturebook.story_tasks import (
     build_picturebook_event_details,
 )
@@ -215,7 +216,7 @@ class StoryPlanningMixin:
                     "independent_review": contract_review,
                     "review_result": independent_review.model_dump(),
                     "planning_prompt_versions": {
-                        "adaptation": "fairy_tale_v3_adaptation_v1",
+                        "adaptation": ADAPTATION_PROMPT_VERSION,
                         "episode": "fairy_tale_v3_episode_v1",
                         "storyboard": "fairy_tale_v3_storyboard_v1",
                         "review": independent_review.reviewer_version,

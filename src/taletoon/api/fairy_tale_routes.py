@@ -35,6 +35,7 @@ from taletoon.db.models import (
 )
 from taletoon.db.session import session_scope
 from taletoon.picturebook.fairy_tale_models import StorySourceReviewStatus
+from taletoon.picturebook.fairy_tale_prompts import ADAPTATION_PROMPT_VERSION
 from taletoon.picturebook.fairy_tale_quality import evaluate_adaptation_quality
 from taletoon.picturebook.fairy_tale_repositories import (
     confirm_adaptation,
@@ -1872,7 +1873,7 @@ def episode_plan(project_id: str, request: EpisodePlanRequest) -> dict:
                 "independent_review": contract_review,
                 "review_result": independent_review.model_dump(),
                 "planning_prompt_versions": {
-                    "adaptation": "fairy_tale_v3_adaptation_v1",
+                    "adaptation": ADAPTATION_PROMPT_VERSION,
                     "episode": "fairy_tale_v3_episode_v1",
                     "storyboard": "fairy_tale_v3_storyboard_v1",
                     "review": independent_review.reviewer_version,
