@@ -5,7 +5,7 @@ repository/agent tests that need a real DB without touching the dev database.
 """
 
 from collections.abc import Generator
-import re
+import json
 
 import pytest
 from sqlalchemy import create_engine
@@ -13,6 +13,20 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from taletoon.db.base import Base
 from taletoon.story_library.seed_service import seed_public_domain_catalog
+
+
+def storyboard_request(messages) -> dict:  # noqa: ANN001
+    """The JSON payload a storyboard batch request carries (see build_storyboard_prompt)."""
+    content = messages[-1]["content"]
+    return json.loads(content[content.index("\n") + 1 : content.rindex("\nage_range:")])
+
+
+def storyboard_request_beat_ids(messages, draft) -> list[str]:  # noqa: ANN001
+    """Story beats covered by a storyboard batch request."""
+    wanted = {unit["narrative_beat_id"] for unit in storyboard_request(messages)["narrative_units"]}
+    return list(
+        dict.fromkeys(scene.source_beat_ids[0] for scene in draft.narrative_beats if scene.narrative_beat_id in wanted)
+    )
 
 
 def fairy_tale_planning_chat(draft, *, serial: bool):  # noqa: ANN001
@@ -78,10 +92,7 @@ def fairy_tale_planning_chat(draft, *, serial: bool):  # noqa: ANN001
                     for index, group in enumerate(episode_groups, start=1)
                 ]
             }
-        batch_text = re.search(r"'beats': \[(.*?)\], 'approved_character_ids'", messages[-1]["content"], re.DOTALL)
-        assert batch_text is not None
-        frames = frames_for(re.findall(r"'beat_id': '([^']+)'", batch_text.group(1)))
-        return {"frames": frames}
+        return {"frames": frames_for(storyboard_request_beat_ids(messages, draft))}
 
     return chat
 

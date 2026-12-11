@@ -12,6 +12,7 @@ from taletoon.picturebook.fairy_tale_service import (
     build_episode_plan,
     estimate_costs,
 )
+from tests.conftest import storyboard_request
 
 
 def _valid_storyboard_frames(draft) -> list[dict]:  # noqa: ANN001
@@ -162,7 +163,8 @@ def test_storyboard_repairs_omitted_character_contract_fields_from_approved_scen
     assert plan.status == "storyboard_ready"
     assert plan.episodes
     assert all(frame.required_character_ids for frame in plan.episodes[0].frames)
-    assert all(frame.named_actor_ids == [] for frame in plan.episodes[0].frames)
+    # Named actors come from the characters the model wrote, not from ID fields it may omit.
+    assert all(frame.named_actor_ids == [draft.characters[0].character_id] for frame in plan.episodes[0].frames)
 
 
 def test_storyboard_retries_with_missing_narrative_beats_and_keeps_single_story() -> None:
@@ -285,9 +287,7 @@ def test_storyboard_repair_merges_new_frames_with_previous_partial_batch() -> No
     def chat(messages, **kwargs):  # noqa: ANN001
         result = base(messages, **kwargs)
         if '"episodes"' not in messages[-1]["content"]:
-            marker = "'batch_no': "
-            start = messages[-1]["content"].index(marker) + len(marker)
-            batch_no = int(messages[-1]["content"][start:].split(",", 1)[0])
+            batch_no = storyboard_request(messages)["batch"]["batch_no"]
             attempts[batch_no] = attempts.get(batch_no, 0) + 1
             if attempts[batch_no] == 1:
                 result["frames"] = result["frames"][:1]
@@ -364,12 +364,6 @@ def test_build_adaptation_sends_approved_character_dictionary_to_planner() -> No
 
     assert "pig_1" in captured[-1]["content"]
     assert "Pip" in captured[-1]["content"]
-
-
-def test_storyboard_prompt_forbids_fact_ids_in_bridge_id_field() -> None:
-    prompt = build_storyboard_prompt({"narrative_bridges": [{"bridge_id": "bridge_01"}]}, age_range="3-5")
-
-    assert "不得使用 fact_id" in prompt[0]["content"]
 
 
 def test_build_adaptation_falls_back_deterministic_when_no_provider() -> None:
@@ -461,74 +455,6 @@ def test_fairy_tale_llm_failure_returns_review_block_not_generic_frames() -> Non
     assert result.error is not None
     assert result.error.code == "storyboard_llm_failed"
     assert result.episodes == []
-
-
-def test_scene_ledger_actor_omitted_from_frame_contract_blocks_comic_page_review() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    scenes = list(draft.scene_beats)
-    scenes[0] = scenes[0].model_copy(update={"visible_characters": ["pig_2"]})
-    draft = draft.model_copy(update={"scene_beats": scenes})
-
-    result = build_episode_plan(draft, chat_json_fn=_planning_chat(draft))
-
-    assert result.status == "comic_page_revision_required"
-    assert result.error is not None
-    assert result.error.code == "named_character_not_whitelisted"
-    assert result.episodes == []
-
-
-def test_storyboard_requires_narrative_trace_before_scene_actor_validation() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def omit_narrative_trace(frames: list[dict]) -> None:
-        frames[0].pop("narrative_beat_id")
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, omit_narrative_trace),
-    )
-
-    assert result.status == "storyboard_revision_required"
-    assert result.error is not None
-    assert result.error.code == "storyboard_schema_invalid"
-    assert result.episodes == []
-
-
-def test_storyboard_rejects_narrative_trace_outside_approved_scene_ledger() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def invent_narrative_trace(frames: list[dict]) -> None:
-        frames[0]["narrative_beat_id"] = "invented_scene_id"
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, invent_narrative_trace),
-    )
-
-    assert result.status == "comic_page_revision_required"
-    assert result.error is not None
-    assert result.error.code == "character_contract_invalid"
-    assert result.episodes == []
-
-
-def test_storyboard_repairs_empty_fact_and_bridge_trace_from_approved_scene() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def omit_fact_trace(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = []
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, omit_fact_trace),
-    )
-
-    assert result.status == "storyboard_ready"
-    assert result.error is None
-    first = result.episodes[0].frames[0]
-    assert first.source_fact_ids
-    assert first.narrative_bridge_ids
-    assert first.quality_checks["trace_repaired"] is True
 
 
 def test_storyboard_repairs_empty_trace_when_scene_omits_bridge_ids() -> None:
@@ -628,292 +554,6 @@ def test_storyboard_maps_fact_ledger_without_source_beat_ids_by_approved_order()
 
     assert result.status == "storyboard_ready"
     assert result.episodes[0].frames[0].source_fact_ids == [fact_ids[draft.story_map[0].beat_id]]
-
-
-def test_storyboard_does_not_repair_trace_without_approved_scene_mapping() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def break_trace(frames: list[dict]) -> None:
-        frames[0]["narrative_beat_id"] = "unknown_scene"
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = []
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, break_trace),
-    )
-
-    assert result.status == "comic_page_revision_required"
-    assert result.error is not None
-    assert result.error.code == "character_contract_invalid"
-
-
-def test_storyboard_normalizes_fact_id_used_as_unique_bridge_id() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    fact_id = draft.narrative_bridges[0].source_fact_ids[0]
-    bridge_id = draft.narrative_bridges[0].bridge_id
-
-    def use_fact_as_bridge(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [fact_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, use_fact_as_bridge),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert first.source_fact_ids
-    assert first.narrative_bridge_ids == [bridge_id]
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_normalizes_source_beat_id_used_as_bridge_id() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    fact_by_source = {fact.source_beat_id: f"fact_{fact.source_beat_id}" for fact in draft.story_fact_ledger}
-    draft = draft.model_copy(
-        update={
-            "story_fact_ledger": [
-                fact.model_copy(update={"fact_id": fact_by_source[fact.source_beat_id]})
-                for fact in draft.story_fact_ledger
-            ],
-            "narrative_bridges": [
-                bridge.model_copy(
-                    update={
-                        "source_fact_ids": [fact_by_source[fact_id] for fact_id in bridge.source_fact_ids],
-                    }
-                )
-                for bridge in draft.narrative_bridges
-            ],
-            "scene_beats": [
-                scene.model_copy(
-                    update={
-                        "source_fact_ids": [fact_by_source[fact_id] for fact_id in scene.source_fact_ids],
-                    }
-                )
-                for scene in draft.scene_beats
-            ],
-        }
-    )
-    source_beat_id = draft.story_map[0].beat_id
-    bridge_id = draft.narrative_bridges[0].bridge_id
-
-    def use_source_beat_as_bridge(frames: list[dict]) -> None:
-        for frame in frames:
-            source_id = frame["source_beat_ids"][0]
-            frame["source_fact_ids"] = [fact_by_source[source_id]]
-            frame["narrative_bridge_ids"] = [
-                bridge.bridge_id
-                for bridge in draft.narrative_bridges
-                if fact_by_source[source_id] in bridge.source_fact_ids
-            ]
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [source_beat_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, use_source_beat_as_bridge),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert first.source_fact_ids
-    assert first.narrative_bridge_ids == [bridge_id]
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_normalizes_bridge_ledger_source_beat_aliases_with_canonical_facts() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    fact_by_source = {fact.source_beat_id: f"fact_{fact.source_beat_id}" for fact in draft.story_fact_ledger}
-    draft = draft.model_copy(
-        update={
-            "story_fact_ledger": [
-                fact.model_copy(update={"fact_id": fact_by_source[fact.source_beat_id]})
-                for fact in draft.story_fact_ledger
-            ],
-            "scene_beats": [
-                scene.model_copy(
-                    update={
-                        "source_fact_ids": [fact_by_source[fact_id] for fact_id in scene.source_fact_ids],
-                    }
-                )
-                for scene in draft.scene_beats
-            ],
-        }
-    )
-    source_beat_id = draft.story_map[0].beat_id
-    bridge_id = draft.narrative_bridges[0].bridge_id
-
-    def use_source_beat_alias_in_bridge_ledger(frames: list[dict]) -> None:
-        for frame in frames:
-            source_id = frame["source_beat_ids"][0]
-            frame["source_fact_ids"] = [fact_by_source[source_id]]
-        frames[0]["narrative_bridge_ids"] = [source_beat_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, use_source_beat_alias_in_bridge_ledger),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert first.narrative_bridge_ids == [bridge_id]
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_normalizes_narrative_beat_id_used_as_bridge_id() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    narrative_beat_id = draft.narrative_beats[0].narrative_beat_id
-    bridge_id = draft.narrative_bridges[0].bridge_id
-
-    def use_narrative_beat_as_bridge(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [narrative_beat_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, use_narrative_beat_as_bridge),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert first.source_fact_ids
-    assert first.narrative_bridge_ids == [bridge_id]
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_normalizes_fact_id_to_all_matching_bridge_ids() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    fact_id = draft.narrative_bridges[0].source_fact_ids[-1]
-    expected_bridge_ids = [bridge.bridge_id for bridge in draft.narrative_bridges if fact_id in bridge.source_fact_ids]
-
-    def use_ambiguous_fact_as_bridge(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [fact_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, use_ambiguous_fact_as_bridge),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert set(first.narrative_bridge_ids) == set(expected_bridge_ids)
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_joins_narrative_beat_to_persisted_source_scene() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    fact_by_source = {beat.beat_id: f"fact_{beat.beat_id}" for beat in draft.story_map}
-    draft = draft.model_copy(
-        update={
-            "story_fact_ledger": [
-                fact.model_copy(update={"fact_id": fact_by_source[fact.source_beat_id]})
-                for fact in draft.story_fact_ledger
-            ],
-            "narrative_bridges": [
-                bridge.model_copy(
-                    update={
-                        "source_fact_ids": [fact_by_source[fact_id] for fact_id in bridge.source_fact_ids],
-                    }
-                )
-                for bridge in draft.narrative_bridges
-            ],
-        }
-    )
-    scenes = [
-        scene.model_copy(
-            update={
-                "beat_id": scene.source_fact_ids[0],
-                "source_fact_ids": [fact_by_source[scene.source_fact_ids[0]]],
-            }
-        )
-        for scene in draft.scene_beats
-    ]
-    draft = draft.model_copy(update={"scene_beats": scenes})
-
-    def omit_trace(frames: list[dict]) -> None:
-        for frame in frames:
-            source_id = frame["source_beat_ids"][0]
-            frame["source_fact_ids"] = [fact_by_source[source_id]]
-            frame["narrative_bridge_ids"] = [
-                bridge.bridge_id
-                for bridge in draft.narrative_bridges
-                if fact_by_source[source_id] in bridge.source_fact_ids
-            ]
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [fact_by_source[draft.story_map[0].beat_id]]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, omit_trace),
-    )
-
-    assert result.status == "storyboard_ready"
-    first = result.episodes[0].frames[0]
-    assert first.source_fact_ids
-    assert first.narrative_bridge_ids
-    assert first.quality_checks["trace_repaired"] is True
-
-
-def test_storyboard_rejects_unapproved_fact_or_bridge_trace() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def invent_fact_trace(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = ["unapproved_fact"]
-        frames[0]["narrative_bridge_ids"] = ["unapproved_bridge"]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, invent_fact_trace),
-    )
-
-    assert result.status == "storyboard_revision_required"
-    assert result.error is not None
-    assert result.error.code == "storyboard_schema_invalid"
-    assert result.episodes == []
-
-
-def test_storyboard_requires_nonempty_fact_trace_and_matching_bridge() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-
-    def break_trace(frames: list[dict]) -> None:
-        frames[0]["source_fact_ids"] = []
-        frames[0]["narrative_bridge_ids"] = [draft.narrative_bridges[-1].bridge_id]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, break_trace),
-    )
-
-    assert result.status == "storyboard_revision_required"
-    assert result.error is not None
-    assert result.error.code == "storyboard_schema_invalid"
-    assert result.episodes == []
-
-
-def test_scene_ledger_forbidden_actor_missing_from_frame_contract_blocks_comic_page_review() -> None:
-    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
-    forbidden_actor = draft.characters[1].character_id
-    scenes = list(draft.scene_beats)
-    scenes[0] = scenes[0].model_copy(update={"forbidden_characters": [forbidden_actor]})
-    draft = draft.model_copy(update={"scene_beats": scenes})
-
-    def remove_forbidden_actor(frames: list[dict]) -> None:
-        frames[0]["forbidden_character_ids"] = [
-            character_id for character_id in frames[0]["forbidden_character_ids"] if character_id != forbidden_actor
-        ]
-
-    result = build_episode_plan(
-        draft,
-        chat_json_fn=_planning_chat_with_frame_transform(draft, remove_forbidden_actor),
-    )
-
-    assert result.status == "comic_page_revision_required"
-    assert result.error is not None
-    assert result.error.code == "character_contract_invalid"
-    assert result.episodes == []
 
 
 def test_storyboard_does_not_add_lifecycle_actor_to_missing_frame_contract() -> None:
@@ -1199,3 +839,194 @@ def test_adaptation_normalizes_renamed_llm_beat_ids_by_verified_source_order() -
         },
     )
     assert [node.beat_id for node in draft.story_map] == source_ids
+
+
+# ---- storyboard contract v2: the model writes creative fields, the system fills the trace
+
+
+def _creative_only(frames: list[dict]) -> None:
+    """Strip every ledger field, as a v2 storyboard model response would."""
+    for frame in frames:
+        for key in (
+            "story_beat_id",
+            "source_beat_ids",
+            "source_fact_ids",
+            "narrative_bridge_ids",
+            "required_character_ids",
+            "forbidden_character_ids",
+            "named_actor_ids",
+            "background_extras",
+            "scene_role",
+            "image_prompt",
+            "tts_style",
+        ):
+            frame.pop(key, None)
+        frame["characters"] = [c["name"] for c in frame.pop("characters_on_screen")]
+
+
+def test_storyboard_prompt_asks_only_for_creative_fields_and_the_given_unit_id() -> None:
+    prompt = build_storyboard_prompt({"narrative_units": [{"narrative_beat_id": "nb_01_setup"}]}, age_range="3-5")
+    system, user = prompt[0]["content"], prompt[1]["content"]
+    assert "唯一需要填写的 ID" in system
+    for ledger_field in ("source_fact_ids", "narrative_bridge_ids", "required_character_ids", "image_prompt"):
+        assert ledger_field not in user
+    assert '"narrative_beat_id"' in user and '"nb_01_setup"' in user  # JSON, not a Python repr
+
+
+def test_system_assigns_approved_trace_from_creative_only_frames() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    plan = build_episode_plan(
+        draft, pacing_preference="long", chat_json_fn=_planning_chat_with_frame_transform(draft, _creative_only)
+    )
+
+    assert plan.status == "storyboard_ready"
+    approved_facts = {fact.fact_id for fact in plan.story_fact_ledger}
+    approved_bridges = {bridge.bridge_id for bridge in plan.narrative_bridges}
+    narrative_to_beat = {beat.narrative_beat_id: beat.source_beat_ids[0] for beat in plan.narrative_beats}
+    for frame in plan.episodes[0].frames:
+        assert frame.story_beat_id == narrative_to_beat[frame.narrative_beat_id]
+        assert frame.source_fact_ids and set(frame.source_fact_ids) <= approved_facts
+        assert frame.narrative_bridge_ids and set(frame.narrative_bridge_ids) <= approved_bridges
+        assert frame.required_character_ids == [draft.characters[0].character_id] or frame.required_character_ids
+        assert "16:9" in frame.image_prompt.prompt
+        assert frame.quality_checks.get("trace_assigned_by_system") is True
+
+
+def test_model_supplied_ledger_ids_are_ignored_in_favour_of_the_approved_trace() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+
+    def invent_trace(frames: list[dict]) -> None:
+        for frame in frames:
+            frame["source_fact_ids"] = ["unapproved_fact"]
+            frame["narrative_bridge_ids"] = ["fact_rb_01"]  # a fact ID in the bridge field, as seen in production
+
+    plan = build_episode_plan(
+        draft, pacing_preference="long", chat_json_fn=_planning_chat_with_frame_transform(draft, invent_trace)
+    )
+
+    assert plan.status == "storyboard_ready"
+    frame_facts = {fact for frame in plan.episodes[0].frames for fact in frame.source_fact_ids}
+    assert "unapproved_fact" not in frame_facts
+    assert "fact_rb_01" not in {b for frame in plan.episodes[0].frames for b in frame.narrative_bridge_ids}
+
+
+def test_unknown_named_character_becomes_a_background_extra_not_a_failure() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    events: list[dict] = []
+
+    def add_stranger(frames: list[dict]) -> None:
+        _creative_only(frames)
+        frames[0]["characters"].append("Female Ghoul")
+
+    plan = build_episode_plan(
+        draft,
+        pacing_preference="long",
+        chat_json_fn=_planning_chat_with_frame_transform(draft, add_stranger),
+        telemetry_callback=events.append,
+    )
+
+    assert plan.status == "storyboard_ready"
+    first = plan.episodes[0].frames[0]
+    assert "Female Ghoul" in first.background_extras
+    assert first.quality_checks["unresolved_character_names"] == ["Female Ghoul"]
+    assert any("Female Ghoul" in e.get("unresolved_character_names", []) for e in events)
+
+
+def test_character_names_resolve_through_aliases_and_name_variants() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    target = draft.characters[0]
+
+    def write_variant(frames: list[dict]) -> None:
+        _creative_only(frames)
+        for frame in frames:
+            frame["characters"] = [f"the brave {target.name}"]
+
+    plan = build_episode_plan(
+        draft, pacing_preference="long", chat_json_fn=_planning_chat_with_frame_transform(draft, write_variant)
+    )
+
+    assert plan.status == "storyboard_ready"
+    assert all(target.character_id in frame.named_actor_ids for frame in plan.episodes[0].frames)
+
+
+def test_scene_required_actor_is_added_and_scene_forbidden_actor_is_recorded() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    required_actor = draft.characters[1].character_id
+    forbidden_actor = draft.characters[2].character_id
+    scenes = list(draft.scene_beats)
+    scenes[0] = scenes[0].model_copy(
+        update={"visible_characters": [required_actor], "forbidden_characters": [forbidden_actor]}
+    )
+    draft = draft.model_copy(update={"scene_beats": scenes})
+
+    plan = build_episode_plan(
+        draft, pacing_preference="long", chat_json_fn=_planning_chat_with_frame_transform(draft, _creative_only)
+    )
+
+    assert plan.status == "storyboard_ready"
+    first = plan.episodes[0].frames[0]
+    assert required_actor in first.required_character_ids
+    assert forbidden_actor in first.forbidden_character_ids
+
+
+def test_forbidden_actor_on_screen_is_sent_back_for_repair() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    forbidden = draft.characters[1]
+    scenes = list(draft.scene_beats)
+    scenes[0] = scenes[0].model_copy(update={"forbidden_characters": [forbidden.character_id]})
+    draft = draft.model_copy(update={"scene_beats": scenes})
+    base = _planning_chat(draft)
+    prompts: list[str] = []
+
+    def chat(messages, **kwargs):  # noqa: ANN001
+        result = base(messages, **kwargs)
+        if "frames" in result:
+            prompts.append(messages[-1]["content"])
+            _creative_only(result["frames"])
+            if len(prompts) == 1:
+                result["frames"][0]["characters"].append(forbidden.name)
+        return result
+
+    plan = build_episode_plan(draft, pacing_preference="long", chat_json_fn=chat)
+
+    assert plan.status == "storyboard_ready"
+    assert "forbidden_character_on_screen" in prompts[1]
+    assert forbidden.character_id not in plan.episodes[0].frames[0].required_character_ids
+
+
+def test_garbled_unit_ids_fall_back_to_answer_order() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+    base = _planning_chat(draft)
+
+    def chat(messages, **kwargs):  # noqa: ANN001
+        result = base(messages, **kwargs)
+        if "frames" in result:
+            wanted = [unit["narrative_beat_id"] for unit in storyboard_request(messages)["narrative_units"]]
+            frames = [f for f in result["frames"] if f["narrative_beat_id"] in wanted]
+            for index, frame in enumerate(frames, start=1):
+                frame["narrative_beat_id"] = f"beat_{index:02d}"  # the provider renumbered every ID
+            result["frames"] = frames
+        return result
+
+    plan = build_episode_plan(draft, pacing_preference="long", chat_json_fn=chat)
+
+    assert plan.status == "storyboard_ready"
+    assert [f.narrative_beat_id for f in plan.episodes[0].frames] == [
+        b.narrative_beat_id for b in draft.narrative_beats
+    ]
+
+
+def test_missing_unit_id_on_one_frame_is_repaired_or_reported_as_density_gap() -> None:
+    draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", chat_json_fn=None)
+
+    def drop_first_unit(frames: list[dict]) -> None:
+        frames[0]["narrative_beat_id"] = "invented_scene_id"
+
+    plan = build_episode_plan(
+        draft, pacing_preference="long", chat_json_fn=_planning_chat_with_frame_transform(draft, drop_first_unit)
+    )
+
+    # The fake never fixes it, so after the targeted repairs the gap is reported precisely.
+    assert plan.status == "storyboard_revision_required"
+    assert plan.error.code == "storyboard_density_insufficient"
+    assert draft.narrative_beats[0].narrative_beat_id in plan.error.message

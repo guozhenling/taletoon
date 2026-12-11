@@ -6,11 +6,12 @@ LLM 调用；测试通过注入 ``chat_json_fn`` 替身，断言真实 provider 
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 ADAPTATION_PROMPT_VERSION = "fairy_tale_v3_adaptation_v2"
 EPISODE_PROMPT_VERSION = "fairy_tale_v3_episode_v1"
-STORYBOARD_PROMPT_VERSION = "fairy_tale_v3_storyboard_v1"
+STORYBOARD_PROMPT_VERSION = "fairy_tale_v3_storyboard_v2"
 QUALITY_REVIEW_PROMPT_VERSION = "fairy_tale_v3_quality_review_v1"
 
 _PROMPT_SUMMARY_LIMIT = 560
@@ -117,38 +118,33 @@ def build_episode_prompt(
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def build_storyboard_prompt(episode_payload: dict[str, Any], *, age_range: str) -> list[dict[str, str]]:
+def build_storyboard_prompt(batch_payload: dict[str, Any], *, age_range: str) -> list[dict[str, str]]:
+    """Ask only for creative frame content; the system fills every ledger ID.
+
+    The model receives the narrative units it must cover (with their IDs), the
+    approved cast by name and the scene hints. It writes one frame per unit.
+    Story beats, facts, bridges, character IDs, the image prompt and the voice
+    are derived by ``storyboard_frames.complete_frames``.
+    """
     system = (
-        "你是漫画分镜编剧。为单集产出一致分镜：旁白、角色对白、字幕、镜头和图片 Prompt。"
-        "每个分镜必须对应一个剧情单元，写清前因、行动和后果；不得用一句概括多个关键行动。"
-        "如果输入包含 storyboard_contract，必须满足 minimum_frame_count，并逐一覆盖 required_narrative_beat_ids。"
-        "story_beat_id 必须逐字使用 storyboard_contract.allowed_story_beat_ids 中的值；"
-        "narrative_beat_id 与 story_beat_id 的对应关系必须遵守 storyboard_contract.narrative_to_story_beat_id。"
-        "如果输入包含 repair_request，只补充其中 missing_narrative_beat_ids，不要复制已有分镜或拆成多集。"
-        "如果输入包含 previous_batch_state，第一格必须从该状态继续，不得重置角色、地点、道具或事件进度。"
-        "相邻分镜必须推进新的动作、情绪、空间或后果；禁止只把同一句旁白加上 First、Then、After that 等连接词重复输出。"
-        "每个分镜的 narration、subtitle_text 和 visual_action 必须使用正常英文空格，不得拼接单词。"
-        "每个分镜必须有可视动作，旁白/对白与画面一致，符合 age_range 适龄规则。输出横屏 16:9 画面。"
-        "每格必须标注 required_character_ids、forbidden_character_ids、named_actor_ids、background_extras、scene_role 和 continuity_anchors。"
-        "每格必须标注非空的 source_fact_ids 和 narrative_bridge_ids，且只能引用输入账本中的 ID；每个桥接必须解释本格引用的至少一个事实。"
-        "narrative_bridge_ids 只能逐字使用输入 narrative_bridges 的 bridge_id；不得使用 fact_id、source_fact_id、story_beat_id 或 narrative_beat_id。"
-        "具名行动角色只能使用输入 approved_character_ids 或 approved_character_aliases 中已审核的角色 ID，且必须出现在 required_character_ids；"
-        "旁白或对白中提到的每个具名角色都必须同时出现在 named_actor_ids、required_character_ids 和 characters_on_screen；不得在文本中引入未声明角色。"
-        "approved_scene_beats 的 visible_characters 必须放入 required_character_ids，forbidden_characters 必须放入 forbidden_character_ids；"
-        "background_extras 默认 none。禁止角色在 character_lifecycle_ledger 终结后回归。"
-        "仅输出严格 JSON。"
+        "你是儿童漫画分镜编剧。为输入的每个 narrative_units 写恰好一格分镜，按顺序输出，"
+        "narrative_beat_id 逐字复制输入值（这是你唯一需要填写的 ID）。"
+        "每格写清画面里正在发生的具体动作，以及这一格的前因和结果；相邻两格必须推进新的动作、情绪、空间或后果，"
+        "不能重复上一格的旁白，也不能只加 First、Then、After that 之类的连接词。"
+        "characters 只写本格画面中出现的角色，使用 cast 中的名字；cast 之外的路人写进 visual_action 即可，不要编造新的具名角色。"
+        "如果输入有 previous_batch_state，第一格从该状态继续，不得重置角色、地点、道具或事件进度。"
+        "如果输入有 repair_request，只为其中 missing_narrative_beat_ids 写分镜。"
+        "narration、subtitle_text 和对白使用自然英文，单词之间有正常空格；内容符合 age_range 的适龄要求。横屏 16:9 构图。"
+        "仅输出严格 JSON，不输出说明。"
     )
     user = (
-        f"剧集: {episode_payload}\n"
-        f"age_range: {age_range}\n"
-        '输出 JSON schema: {"frames": [{"frame_no": int, "story_beat_id": str, "narrative_beat_id": str, "source_beat_ids": [str], '
-        '"source_fact_ids": [str], "narrative_bridge_ids": [str], '
-        '"characters_on_screen": [{"character_id": str, "name": str}], "location": str, "props": list, "visual_action": str, '
-        '"required_character_ids": [str], "forbidden_character_ids": [str], "named_actor_ids": [str], '
-        '"background_extras": str, "scene_role": str, "visible_characters": [str], "forbidden_characters": [str], "continuity_anchors": object, '
-        '"emotional_state": str, "narration": str, "dialogue_segments": [{"speaker": str, "text": str}], '
-        '"subtitle_text": str, "camera_direction": str, "image_prompt": {"prompt": str, "negative": str}, '
-        '"tts_style": {"voice": str, "speed": float}, "previous_state": object, "next_state": object, "causal_link": object, "emotional_transition": object}]}'
+        "输入:\n"
+        + json.dumps(batch_payload, ensure_ascii=False, indent=1, default=str)
+        + f"\nage_range: {age_range}\n"
+        + 'JSON schema: {"frames": [{"narrative_beat_id": str, "characters": [str], "location": str, '
+        '"props": [str], "visual_action": str, "camera_direction": str, "emotional_state": str, '
+        '"narration": str, "dialogue_segments": [{"speaker": str, "text": str}], "subtitle_text": str, '
+        '"causal_link": {"cause": str, "effect": str}, "next_state": {"location": str, "situation": str}}]}'
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

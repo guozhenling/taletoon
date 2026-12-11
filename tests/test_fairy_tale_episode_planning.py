@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import re
-
 from taletoon.picturebook.fairy_tale_models import FairyTaleEndingType
 from taletoon.picturebook.fairy_tale_service import build_episode_plan
+from tests.conftest import storyboard_request_beat_ids
 
 
 def _planning_chat(draft, *, serial: bool):  # noqa: ANN001
@@ -68,10 +67,7 @@ def _planning_chat(draft, *, serial: bool):  # noqa: ANN001
                     for index, group in enumerate(episode_groups, start=1)
                 ]
             }
-        batch_text = re.search(r"'beats': \[(.*?)\], 'approved_character_ids'", messages[-1]["content"], re.DOTALL)
-        assert batch_text is not None
-        frames = frames_for(re.findall(r"'beat_id': '([^']+)'", batch_text.group(1)))
-        return {"frames": frames}
+        return {"frames": frames_for(storyboard_request_beat_ids(messages, draft))}
 
     return chat
 

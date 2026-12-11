@@ -14,6 +14,7 @@ from taletoon.picturebook.fairy_tale_catalog import list_fairy_tale_sources
 from taletoon.picturebook.fairy_tale_models import FairyTaleSource
 from taletoon.story_library.odyssey_catalog import ODYSSEY_CHAPTERS
 from taletoon.story_library.series_repositories import create_series, create_series_chapter
+from taletoon.story_library.source_text import extract_story, has_blocking_source_issue, lint_source_text
 
 MANIFEST_VERSION = "legacy-catalog-v1"
 PUBLIC_MANIFEST_VERSION = "public-domain-v1"
@@ -53,36 +54,46 @@ def _load_public_manifest() -> dict[str, Any]:
     return json.loads((SEED_ROOT / "manifest.json").read_text(encoding="utf-8"))
 
 
-def _extract_story(text: str, marker: str, next_marker: str | None = None) -> str:
-    normalized = text.replace("\r\n", "\n")
-    start = normalized.casefold().find(f"\n{marker.casefold()}\n")
-    if start < 0:
-        start = normalized.casefold().find(marker.casefold())
-    if start < 0:
-        raise ValueError(f"来源快照缺少故事标题: {marker}")
-    body_start = normalized.find("\n", start + 1) + 1
-    body_end = len(normalized)
-    if next_marker:
-        next_pos = normalized.casefold().find(f"\n{next_marker.casefold()}\n", body_start)
-        if next_pos >= 0:
-            body_end = next_pos
-    else:
-        end_pos = normalized.find("\n*** END OF THE PROJECT GUTENBERG EBOOK", body_start)
-        if end_pos >= 0:
-            body_end = end_pos
-    section = normalized[body_start:body_end].strip()
-    if len(section) < 200:
-        raise ValueError(f"来源章节过短或边界错误: {marker}")
+def _public_story_section(text: str, title_en: str) -> str:
+    section = extract_story(text, title_en)
+    issues = lint_source_text(section, title=title_en)
+    if has_blocking_source_issue(issues):
+        codes = ", ".join(issue["code"] for issue in issues)
+        raise ValueError(f"来源章节未通过原文检查（{codes}）: {title_en}")
     return section
 
 
-def _persist_public_story(
-    session: Session, *, collection: dict[str, Any], story: list[str], text: str, next_marker: str | None
-) -> bool:
+def _pending_fact_review(review_id: str, version_id: str, section_hash: str, *, origin: str) -> StoryLibraryReview:
+    return StoryLibraryReview(
+        review_id=review_id,
+        version_id=version_id,
+        status="completed",
+        risk_level="medium",
+        source_check_json={"seeded": True, "snapshot_hash": section_hash, "complete_text": True},
+        completeness_check_json={"complete": False, "reason": "等待事实契约提取"},
+        blocking_issues_json=[
+            {
+                "code": "fact_contract.pending",
+                "message": "完整原文已导入，等待结构化事实审核",
+                "blocks_final_script": True,
+            }
+        ],
+        diagnostics_json={"origin": origin},
+        review_run_metadata_json={"origin": origin, "manifest_version": PUBLIC_MANIFEST_VERSION},
+        fidelity_result_json={
+            "production_eligible": False,
+            "blockers": [{"code": "fact_contract.pending"}],
+            "advisories": [],
+        },
+        story_quality_result_json={"blocked": True, "issues": [{"code": "fact_contract.pending"}]},
+    )
+
+
+def _persist_public_story(session: Session, *, collection: dict[str, Any], story: list[str], text: str) -> bool:
     story_id, title_zh, title_en = story
     if session.query(StoryLibraryItem).filter_by(story_id=story_id).one_or_none() is not None:
         return False
-    section = _extract_story(text, title_en, next_marker)
+    section = _public_story_section(text, title_en)
     section_hash = hashlib.sha256(section.encode()).hexdigest()
     version_id, review_id = _seed_ids(story_id)
     source_metadata = {
@@ -126,30 +137,57 @@ def _persist_public_story(
         source_mode="registered_edition",
         source_edition_snapshot_json={"requires_fact_review": True},
     )
-    review = StoryLibraryReview(
-        review_id=review_id,
-        version_id=version_id,
-        status="completed",
-        risk_level="medium",
-        source_check_json={"seeded": True, "snapshot_hash": section_hash, "complete_text": True},
-        completeness_check_json={"complete": False, "reason": "等待事实契约提取"},
-        blocking_issues_json=[
-            {
-                "code": "fact_contract.pending",
-                "message": "完整原文已导入，等待结构化事实审核",
-                "blocks_final_script": True,
-            }
-        ],
-        diagnostics_json={"origin": "public_domain_manifest_seed"},
-        review_run_metadata_json={"origin": "manifest_import", "manifest_version": PUBLIC_MANIFEST_VERSION},
-        fidelity_result_json={
-            "production_eligible": False,
-            "blockers": [{"code": "fact_contract.pending"}],
-            "advisories": [],
-        },
-        story_quality_result_json={"blocked": True, "issues": [{"code": "fact_contract.pending"}]},
-    )
+    review = _pending_fact_review(review_id, version_id, section_hash, origin="public_domain_manifest_seed")
     session.add_all([item, version, review])
+    return True
+
+
+def _repair_seeded_story(session: Session, item: StoryLibraryItem, text: str) -> bool:
+    """Replace a seeded edition whose stored text no longer matches its corrected excerpt.
+
+    Earlier seeds cut stories at the next *selected* story instead of the
+    book's next story, so some editions swallowed other stories or the
+    Gutenberg licence. The corrected text becomes a new current version that
+    needs a fresh fact review. An approved story keeps serving its approved
+    version (existing projects keep working) until the new one is approved.
+    """
+    from taletoon.story_library.repositories import get_version
+
+    current = get_version(session, item.current_version_id) if item.current_version_id else None
+    if current is None or current.content_input_mode != "seeded_full_text":
+        return False
+    section = _public_story_section(text, item.title_en)
+    section_hash = hashlib.sha256(section.encode()).hexdigest()
+    if current.source_snapshot_hash == section_hash:
+        return False
+    version_no = current.version_no + 1
+    base_version_id, base_review_id = _seed_ids(item.story_id)
+    version_id = f"{base_version_id}_v{version_no}"
+    metadata = {**dict(current.edition_metadata_json or {}), "corrected_from_version": current.version_id}
+    version = StoryLibraryVersion(
+        version_id=version_id,
+        story_id=item.story_id,
+        version_no=version_no,
+        summary=section[:800],
+        full_text=section,
+        aliases_json=list(current.aliases_json or [item.title_en]),
+        content_input_mode="seeded_full_text",
+        source_snapshot_json={**dict(current.source_snapshot_json or {}), "corrected_from_version": current.version_id},
+        source_snapshot_path=current.source_snapshot_path,
+        source_snapshot_hash=section_hash,
+        source_language=current.source_language or "en",
+        edition_metadata_json=metadata,
+        source_mode="registered_edition",
+        source_edition_snapshot_json={"requires_fact_review": True},
+        edit_reason="修正故事边界：旧版本混入了其他故事或 Project Gutenberg 版权文本",
+    )
+    review = _pending_fact_review(
+        f"{base_review_id}_v{version_no}", version_id, section_hash, origin="seed_boundary_repair"
+    )
+    item.current_version_id = version_id
+    if item.status != "approved":
+        item.status = "review_ready"
+    session.add_all([version, review])
     return True
 
 
@@ -161,8 +199,7 @@ def _seed_manifest_stories(session: Session) -> tuple[int, int]:
         snapshot_path = SEED_ROOT / "snapshots" / collection["source_file"]
         text = snapshot_path.read_text(encoding="utf-8")
         stories = collection["stories"]
-        for index, story in enumerate(stories):
-            next_marker = stories[index + 1][2] if index + 1 < len(stories) else None
+        for story in stories:
             existing = session.query(StoryLibraryItem).filter_by(story_id=story[0]).one_or_none()
             if (
                 existing is not None
@@ -171,9 +208,10 @@ def _seed_manifest_stories(session: Session) -> tuple[int, int]:
             ):
                 existing.collection_key = collection["collection_key"]
                 existing.seed_manifest_version = PUBLIC_MANIFEST_VERSION
+                _repair_seeded_story(session, existing, text)
                 unchanged += 1
                 continue
-            if _persist_public_story(session, collection=collection, story=story, text=text, next_marker=next_marker):
+            if _persist_public_story(session, collection=collection, story=story, text=text):
                 created += 1
             else:
                 unchanged += 1
