@@ -14,6 +14,7 @@ a test for it in ``tests/test_issue_catalog.py``.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import json
 import re
 from typing import Any
 
@@ -179,6 +180,29 @@ def explain_failure(
             ],
             action=retry,
             settings_link=True,
+        )
+    if text.startswith("角色图片审核未通过") or "角色图片审核未通过" in text:
+        reasons, panels = _review_reasons(text)
+        where_zh = "、".join(f"第 {n} 格" for n in panels) or "某一格"
+        where_en = ", ".join(f"panel {n}" for n in panels) or "a panel"
+        return _issue(
+            "character_review_rejected",
+            ("画出来的角色和设定图不一致", "A drawn character does not match the character sheet"),
+            (
+                f"审核模型对比了这一页和角色设定图，{where_zh}不一致：{'；'.join(reasons) or '没有给出具体原因'}。系统已经自动按审核意见重画过一次，仍未通过。",
+                f"The reviewer compared the page with the character sheets and {where_en} did not match: {'; '.join(reasons) or 'no reason given'}. "
+                "It was already redrawn once with that feedback and still did not pass.",
+            ),
+            [
+                (
+                    "点继续会再重画这一页（会再产生图片费用），通常一两次就能通过。",
+                    "Continue redraws this page (another image charge); it usually passes within one or two tries.",
+                ),
+                (
+                    "如果同一个角色反复不一致，检查该角色的设定图是否清楚，或换一个图片模型。",
+                    "If the same character keeps failing, check that its character sheet is clear, or try another image model.",
+                ),
+            ],
         )
     if "审核不可用" in text or ("multimodal" in lowered and "not configured" in lowered):
         return _issue(
@@ -356,6 +380,23 @@ def explain_failure(
         ],
         action=retry,
     )
+
+
+def _review_reasons(text: str) -> tuple[list[str], list[int]]:
+    """Reasons and panel numbers from '角色图片审核未通过：[...]'."""
+    start = text.find("[")
+    try:
+        items = json.loads(text[start:]) if start >= 0 else []
+    except ValueError:
+        return [], []
+    reasons, panels = [], []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            if item.get("reason"):
+                reasons.append(_clip(str(item["reason"]), 120))
+            if isinstance(item.get("panel_no"), int):
+                panels.append(item["panel_no"])
+    return reasons, panels
 
 
 def _clip(text: str, limit: int = 160) -> str:

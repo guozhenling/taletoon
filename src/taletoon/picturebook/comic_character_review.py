@@ -21,6 +21,32 @@ class CharacterReviewError(RuntimeError):
     retryable = True
 
 
+class CharacterReviewRejected(CharacterReviewError):
+    """The reviewer looked at the page and judged a character wrong (not a provider failure).
+
+    Not retried by the node runner: the page step already redrew once with the
+    reviewer's feedback, and more automatic redraws would only add image costs.
+    The person decides whether to continue.
+    """
+
+    retryable = False
+
+    def __init__(self, failed_panels: list[Any]) -> None:
+        self.failed_panels = failed_panels
+        super().__init__("角色图片审核未通过：" + json.dumps(failed_panels, ensure_ascii=False))
+
+    def correction_note(self) -> str:
+        """The reviewer's reasons, phrased as an instruction for the next drawing."""
+        notes = []
+        for item in self.failed_panels:
+            if isinstance(item, dict):
+                reason = str(item.get("reason") or "").strip()
+                panel = item.get("panel_no")
+                if reason:
+                    notes.append(f"Panel {panel}: {reason}")
+        return " ".join(notes)
+
+
 class CharacterReviewer(Protocol):
     def analyze_content(self, inputs: MultimodalContentInput) -> Any: ...
 
@@ -114,5 +140,5 @@ def verify_page_character_identity(
         if not (identity_ok and reference_ok and no_reported_role_error):
             failed.append(item)
     if review.get("passed") is not True or failed:
-        raise CharacterReviewError("角色图片审核未通过：" + json.dumps(failed or review["panels"], ensure_ascii=False))
+        raise CharacterReviewRejected(failed or review["panels"])
     return {"status": "passed", "panels": review["panels"]}

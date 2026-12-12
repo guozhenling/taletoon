@@ -876,3 +876,71 @@ def test_a_dropped_review_connection_retries_and_reuses_the_drawn_page(tmp_path,
     assert drop["details"]["category"] == "retryable_provider"
     assert drops["left"] == 0
     assert providers.image_calls == 1  # the retry reviewed the same drawn page
+
+
+def _rejecting_review(reason: str):
+    return SimpleNamespace(
+        creative_patterns={
+            "character_review": {
+                "passed": False,
+                "panels": [
+                    {
+                        "panel_no": 1,
+                        "identity_match": False,
+                        "reference_adherence": False,
+                        "missing_character_ids": [],
+                        "wrong_character_ids": [],
+                        "reason": reason,
+                    }
+                ],
+            }
+        }
+    )
+
+
+def test_a_rejected_page_is_redrawn_once_with_the_reviewers_reasons(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    database_url, series_id, _variant_id = _seed_automatic_fixture(tmp_path)
+    providers = _FakeMediaProviders(fail_tts_once=False)
+    passing_review = providers.reviewer
+    reviews = {"n": 0}
+    prompts: list[str] = []
+    draw = providers.image
+
+    def review(inputs):
+        reviews["n"] += 1
+        return _rejecting_review("c3 的服装颜色从蓝绿色变成了浅蓝色") if reviews["n"] == 1 else passing_review(inputs)
+
+    def image(prompt, **kwargs):
+        prompts.append(prompt)
+        return draw(prompt, **kwargs)
+
+    providers.reviewer, providers.image = review, image
+    runner = _runner(database_url, providers)
+    submitted = runner.submit_fairy_tale_automatic_production(
+        scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 1}
+    )
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
+    assert runner.get_task(submitted["task_id"])["persisted_status"] == "succeeded"
+    assert providers.image_calls == 2
+    assert "CORRECTION" not in prompts[0]
+    assert "CORRECTION" in prompts[1] and "蓝绿色" in prompts[1]
+
+
+def test_a_page_rejected_twice_stops_and_continue_draws_afresh(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    database_url, series_id, _variant_id = _seed_automatic_fixture(tmp_path)
+    providers = _FakeMediaProviders(fail_tts_once=False)
+    providers.reviewer = lambda _inputs: _rejecting_review("头纱样式与参考图不一致")
+    runner = _runner(database_url, providers)
+    submitted = runner.submit_fairy_tale_automatic_production(
+        scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 1}
+    )
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
+    assert runner.get_task(submitted["task_id"])["persisted_status"] == "paused"
+    events = runner.get_task_events(submitted["task_id"]) or []
+    assert any("角色图片审核未通过" in event["message"] for event in events if event["level"] == "error")
+    drawn = providers.image_calls
+    assert drawn == 2  # one drawing plus one automatic redraw, then it stops
+    drafts = list(Path(tmp_path).rglob("drafts/*.png"))
+    assert drafts == []  # rejected drawings are not kept for reuse

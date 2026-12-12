@@ -98,6 +98,10 @@ def _parse_exact_landscape_size(size: str) -> tuple[int, int]:
     return width, height
 
 
+# One automatic redraw when the character review rejects a page.
+PAGE_REVIEW_REDRAWS = 1
+
+
 def resolve_comic_canvas_contract(page, image_settings) -> ComicImageCanvasContract | None:
     """Resolve the provider-declared exact canvas for new landscape comic pages."""
     if getattr(page, "layout_template", "") not in {"landscape_quad_v2", "landscape_single_v2"}:
@@ -577,36 +581,60 @@ def generate_fairy_tale_page_image_node(
     session.commit()
     prefix = output_relative_dir.strip("/")
     images_dir = f"{prefix}/images" if prefix else "images"
-    # A drawn page is kept until it passes review. If only the review failed
-    # (a dropped connection, a bad key), the retry reuses this exact image
-    # instead of paying for a new one; any change to the prompt, references
-    # or canvas size changes the key, so stale images are never reused.
-    draft_key = hashlib.sha256(f"{prompt}|{reference_hash}|{contract.requested_size}".encode()).hexdigest()[:16]
-    draft_relative = f"{images_dir}/drafts/page-{page.page_no:02d}-{draft_key}.png"
-    draft_path = get_project_dir(project_id) / draft_relative
-    raw_image = draft_path.read_bytes() if draft_path.is_file() else None
-    if raw_image is None or audit_raw_comic_image(raw_image, contract)["audit_status"] != "passed":
-        raw_image = _request_page_image(
-            provider or _default_image_provider_with_reference, prompt, reference_sheet_path, contract, image_settings
-        )
-    raw_audit = audit_raw_comic_image(raw_image, contract)
-    if raw_audit["audit_status"] != "passed":
-        raise ComicImageContractError(str(raw_audit["audit_code"]))
-    write_project_file(project_id, draft_relative, raw_image)
-    rendered = resize_comic_image_without_crop(raw_image, contract)
-    raw_stored = write_project_file(project_id, f"{images_dir}/raw-page-{page.page_no:02d}.png", raw_image)
-    image_stored = write_project_file(project_id, f"{images_dir}/page-{page.page_no:02d}.png", rendered)
+    # A drawn page is kept until it passes review. If only the review call
+    # failed (a dropped connection, a bad key), the retry reuses this exact
+    # image instead of paying for a new one; any change to the prompt,
+    # references or canvas size changes the key. A page the reviewer rejects
+    # is discarded and redrawn once with the reviewer's reasons added to the
+    # prompt; if the redraw is rejected too, the node fails with those reasons.
+    from taletoon.picturebook.comic_character_review import CharacterReviewRejected
+
     character_review: dict[str, object] | None = None
-    if enforce_character_review:
+    request_prompt = prompt
+    for review_round in range(1 + PAGE_REVIEW_REDRAWS):
+        draft_key = hashlib.sha256(f"{request_prompt}|{reference_hash}|{contract.requested_size}".encode()).hexdigest()[
+            :16
+        ]
+        draft_relative = f"{images_dir}/drafts/page-{page.page_no:02d}-{draft_key}.png"
+        draft_path = get_project_dir(project_id) / draft_relative
+        raw_image = draft_path.read_bytes() if draft_path.is_file() else None
+        if raw_image is None or audit_raw_comic_image(raw_image, contract)["audit_status"] != "passed":
+            raw_image = _request_page_image(
+                provider or _default_image_provider_with_reference,
+                request_prompt,
+                reference_sheet_path,
+                contract,
+                image_settings,
+            )
+        raw_audit = audit_raw_comic_image(raw_image, contract)
+        if raw_audit["audit_status"] != "passed":
+            raise ComicImageContractError(str(raw_audit["audit_code"]))
+        write_project_file(project_id, draft_relative, raw_image)
+        rendered = resize_comic_image_without_crop(raw_image, contract)
+        raw_stored = write_project_file(project_id, f"{images_dir}/raw-page-{page.page_no:02d}.png", raw_image)
+        image_stored = write_project_file(project_id, f"{images_dir}/page-{page.page_no:02d}.png", rendered)
+        if not enforce_character_review:
+            break
         from taletoon.picturebook.comic_character_review import verify_page_character_identity
         from taletoon.picturebook.comic_panel_service import resolve_page_character_contract
 
-        character_review = verify_page_character_identity(
-            image_path=str(image_stored.path),
-            panel_contracts=resolve_page_character_contract(session, page)["panel_character_contracts"],
-            references=references,
-            reviewer=character_reviewer,
-        )
+        try:
+            character_review = verify_page_character_identity(
+                image_path=str(image_stored.path),
+                panel_contracts=resolve_page_character_contract(session, page)["panel_character_contracts"],
+                references=references,
+                reviewer=character_reviewer,
+            )
+            break
+        except CharacterReviewRejected as rejected:
+            draft_path.unlink(missing_ok=True)  # never review a rejected drawing again
+            if review_round >= PAGE_REVIEW_REDRAWS:
+                raise
+            request_prompt = (
+                f"{prompt}\n\nCORRECTION — a reviewer rejected the previous drawing of this page. "
+                f"Match the character reference sheet exactly (outfit colours, hair, headwear, props). {rejected.correction_note()}"
+            )
+    prompt = request_prompt
 
     def shared_metadata() -> dict[str, object]:
         return {

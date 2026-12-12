@@ -329,3 +329,16 @@ def test_task_center_rows_do_not_use_the_shared_inspect_hooks() -> None:
     own = task_center_page._BODY + task_center_page._JS
     assert "data-task-row" not in own
     assert "data-inspect-task" not in own
+
+
+def test_rejected_character_review_is_explained_with_the_reviewers_reasons() -> None:
+    message = (
+        '角色图片审核未通过：[{"panel_no": 4, "required_character_ids": ["c2", "c3"], "missing_character_ids": [], '
+        '"wrong_character_ids": [], "identity_match": false, "reference_adherence": false, '
+        '"reason": "女子c3的服装颜色由参考图的蓝绿色变为浅蓝色，且头纱样式与参考图不一致，身份匹配失败。"}]'
+    )
+    issue = explain_failure(message, node_type="comic_page_image")
+    assert issue.code == "character_review_rejected"
+    assert "第 4 格" in issue.explanation and "蓝绿色" in issue.explanation
+    assert "panel 4" in issue.explanation_en
+    assert issue.action == "continue"
