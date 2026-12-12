@@ -253,6 +253,7 @@ def resolve_story_library_source(
             "source_snapshot_hash": version.source_snapshot_hash,
         },
         visual_policy=dict(edition.get("visual_policy") or {}),
+        source_text=str(getattr(version, "full_text", "") or ""),
     )
     return _merge_seeded_transient_characters(resolved, item.story_id) if seeded else resolved
 

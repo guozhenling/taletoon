@@ -138,6 +138,10 @@ class FairyTaleSource(BaseModel):
     characters: list[SourceCharacter] = Field(default_factory=list)
     story_contract: dict[str, Any] = Field(default_factory=dict)
     visual_policy: dict[str, Any] = Field(default_factory=dict)
+    # The approved full text, when the story library has one. Only the planning
+    # prompt reads it (to find the details the reasoning depends on); it is
+    # excluded from dumps so it never bloats snapshots or fingerprints.
+    source_text: str = Field(default="", exclude=True)
 
     @field_validator("source_beats")
     @classmethod
@@ -233,10 +237,35 @@ class AdaptationCharacter(BaseModel):
         return value if isinstance(value, (dict, CharacterAppearance)) else {}
 
 
+KEY_DETAIL_ROLES = ("setup", "clue", "inference", "payoff")
+
+
+class KeyDetail(BaseModel):
+    """A piece of story logic the audience must *hear* to follow what happens later.
+
+    ``setup`` plants a fact that later works as evidence or a reason (the old olives
+    had gone rotten); ``clue`` is what a character notices (the olives look fresh);
+    ``inference`` is the conclusion drawn from it (so someone replaced them), with
+    the ``question`` a viewer should be able to answer from the narration alone;
+    ``payoff`` is the consequence that closes the loop.
+    """
+
+    role: str = "setup"
+    text: str
+    question: str = ""
+
+    @field_validator("role")
+    @classmethod
+    def _known_role(cls, value: str) -> str:
+        role = str(value or "").strip().lower()
+        return role if role in KEY_DETAIL_ROLES else "setup"
+
+
 class StoryMapNode(BaseModel):
     beat_id: str
     summary: str
     order: int
+    key_details: list[KeyDetail] = Field(default_factory=list)
 
 
 class StoryFactLedgerEntry(BaseModel):
@@ -248,6 +277,7 @@ class StoryFactLedgerEntry(BaseModel):
     source_beat_id: str = ""
     fact_type: str = "plot"
     must_preserve: bool = True
+    key_details: list[KeyDetail] = Field(default_factory=list)
 
 
 class NarrativeBridge(BaseModel):
@@ -328,6 +358,8 @@ class NarrativeBeat(BaseModel):
     emotional_before: str = ""
     emotional_after: str = ""
     minimum_frame_count: int = 1
+    # Key details this scene's narration must state in plain words.
+    must_say: list[str] = Field(default_factory=list)
 
 
 class DialogueSegment(BaseModel):

@@ -21,6 +21,7 @@ from taletoon.picturebook.fairy_tale_models import (
     FairyTaleEndingType,
     FairyTaleSource,
     IndependentReviewResult,
+    KeyDetail,
     NarrativeBeat,
     NarrativeBridge,
     SourceStoryBeat,
@@ -43,6 +44,7 @@ from taletoon.picturebook.fairy_tale_quality import (
     validate_storyboard_character_contract,
 )
 from taletoon.picturebook.plan_identity import build_plan_hash
+from taletoon.picturebook.story_clarity import ensure_comprehensible, unstated_must_say
 from taletoon.picturebook.storyboard_frames import CharacterResolver, complete_frames
 
 ChatJsonFn = Callable[..., Any]
@@ -80,17 +82,33 @@ def _storyboard_beat_batches(
     return [beats[index : index + maximum_size] for index in range(0, len(beats), maximum_size)]
 
 
+_REVEAL_EFFECT = "把线索和推理讲明白：观众只听旁白也能知道真相是怎么被发现的"
+
+
 def _expand_narrative_beats(story_map: list[StoryMapNode]) -> list[NarrativeBeat]:
-    """Turn protected facts into visible scenes, with room for a true ending."""
+    """Turn protected facts into visible scenes, with room for a true ending.
+
+    Plans whose story map carries key details get frames by importance: a beat
+    with a clue or an inference gains a ``reveal`` scene that states the
+    reasoning, and a plain transition beat in the middle drops its ``setup``
+    scene. Plans without key details keep three scenes per beat.
+    """
+    weighted = any(beat.key_details for beat in story_map)
     scenes: list[NarrativeBeat] = []
     for index, beat in enumerate(story_map, start=1):
         before = story_map[index - 2].summary if index > 1 else "故事开始，角色目标尚未实现"
+        roles = {detail.role for detail in beat.key_details}
+        is_last = index == len(story_map)
         phases = [
             ("setup", "建立当前处境与动机", 1),
             ("action", "事件推动角色做出下一步选择", 1),
             ("reaction", "人物状态与后续因果发生变化", 1),
         ]
-        if index == len(story_map):
+        if weighted and not beat.key_details and index not in {1, len(story_map)}:
+            phases = phases[1:]
+        if roles & {"clue", "inference"}:
+            phases.insert(len(phases) - 1, ("reveal", _REVEAL_EFFECT, 1))
+        if is_last:
             # Recognition or victory is usually the climax, not the ending.
             # Reserve two traceable final-fact scenes so the final state is
             # narrated and shown instead of being left only in metadata.
@@ -100,6 +118,7 @@ def _expand_narrative_beats(story_map: list[StoryMapNode]) -> list[NarrativeBeat
                     ("epilogue", "呈现故事承诺的稳定新生活与温暖收束", 1),
                 ]
             )
+        must_say = _must_say_by_phase(beat, [phase for phase, _effect, _minimum in phases])
         for phase, effect, minimum in phases:
             scenes.append(
                 NarrativeBeat(
@@ -111,9 +130,47 @@ def _expand_narrative_beats(story_map: list[StoryMapNode]) -> list[NarrativeBeat
                     emotional_before="期待或担忧",
                     emotional_after="新的理解或选择",
                     minimum_frame_count=minimum,
+                    must_say=must_say.get(phase, []),
                 )
             )
     return scenes
+
+
+def _must_say_by_phase(beat: StoryMapNode, phases: list[str]) -> dict[str, list[str]]:
+    """Which scene of the beat states each key detail: plant and clue while it happens,
+    the reasoning in the reveal, the consequence last."""
+    target_by_role = {
+        "setup": "action",
+        "clue": "action",
+        "inference": "reveal" if "reveal" in phases else "reaction",
+        "payoff": "reaction",
+    }
+    assigned: dict[str, list[str]] = {}
+    for detail in beat.key_details:
+        target = target_by_role.get(detail.role, "action")
+        if target not in phases:
+            target = phases[-1]
+        assigned.setdefault(target, []).append(detail.text)
+    return assigned
+
+
+def _clean_key_details(raw: Any) -> list[dict[str, str]]:
+    """Keep the usable key details of one story-map node; drop malformed ones."""
+    details: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        details.append(
+            {
+                "role": str(item.get("role") or "setup"),
+                "text": text[:300],
+                "question": str(item.get("question") or "").strip()[:200],
+            }
+        )
+    return details[:6]
 
 
 def _build_v3_contract(
@@ -132,6 +189,17 @@ def _build_v3_contract(
             for index, beat in enumerate(source.source_beats, start=1)
         ]
     facts = _complete_source_fact_ledger(source, facts)
+    details_by_beat = {
+        str(node.get("beat_id") or ""): _clean_key_details(node.get("key_details"))
+        for node in (payload.get("story_map") or [])
+        if isinstance(node, dict)
+    }
+    facts = [
+        fact.model_copy(update={"key_details": [KeyDetail(**d) for d in details_by_beat[fact.source_beat_id]]})
+        if details_by_beat.get(fact.source_beat_id)
+        else fact
+        for fact in facts
+    ]
     bridges = [NarrativeBridge(**item) for item in (payload.get("narrative_bridges") or [])]
     if not bridges:
         bridges = [
@@ -356,6 +424,7 @@ def build_adaptation_draft(
             "beats": [
                 {"beat_id": beat.beat_id, "summary": beat.summary, "order": beat.order} for beat in source.source_beats
             ],
+            "source_text": source.source_text,
             "characters": [
                 {
                     "character_id": character.character_id,
@@ -456,7 +525,11 @@ def _adaptation_from_llm(
 ) -> StoryAdaptationDraft:
     if not isinstance(raw, dict):
         raise ValueError("LLM adaptation 响应不是对象")
-    story_map = [StoryMapNode(**n) for n in (raw.get("story_map") or [])]
+    story_map = [
+        StoryMapNode(**{**n, "key_details": _clean_key_details(n.get("key_details"))})
+        for n in (raw.get("story_map") or [])
+        if isinstance(n, dict)
+    ]
     expected_ids = [beat.beat_id for beat in source.source_beats]
     received_ids = [node.beat_id for node in story_map]
     # Providers occasionally replace schema examples with beat_01…beat_N. It is safe to
@@ -660,12 +733,23 @@ def build_episode_plan(
     if not episodes:
         return _storyboard_revision_required(draft, pacing, "storyboard_schema_invalid", "自动分集响应未包含剧集")
     try:
-        episodes = _hydrate_storyboards(episodes, beats, draft, chat, telemetry_callback=telemetry_callback)
+        comprehension_reports: list[dict[str, Any]] = []
+        episodes = _hydrate_storyboards(
+            episodes,
+            beats,
+            draft,
+            chat,
+            telemetry_callback=telemetry_callback,
+            comprehension_reports=comprehension_reports,
+        )
     except _StoryboardPlanningFailure as exc:
         return _storyboard_revision_required(draft, pacing, exc.code, str(exc))
     snapshot = dict(draft.model_config_snapshot)
+    diagnostics = dict(draft.generation_diagnostics)
+    diagnostics["comprehension"] = _comprehension_summary(comprehension_reports)
     return draft.model_copy(
         update={
+            "generation_diagnostics": diagnostics,
             "episodes": episodes,
             "pacing_preference": pacing,
             "model_config_snapshot": snapshot,
@@ -673,6 +757,16 @@ def build_episode_plan(
             "error": None,
         }
     )
+
+
+def _comprehension_summary(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """One status for the plan: failed if any episode failed, passed if any passed."""
+    statuses = {report.get("status") for report in reports}
+    status = next(
+        (value for value in ("failed", "unavailable", "passed") if value in statuses),
+        "not_applicable",
+    )
+    return {"status": status, "episodes": reports}
 
 
 def _storyboard_revision_required(
@@ -897,6 +991,7 @@ def _hydrate_storyboards(
     chat: ChatJsonFn,
     *,
     telemetry_callback: StoryboardTelemetryCallback | None = None,
+    comprehension_reports: list[dict[str, Any]] | None = None,
 ) -> list[StoryEpisodeDraft]:
     """Generate, repair and validate the storyboard frames of every episode."""
     by_id = {beat.beat_id: index for index, beat in enumerate(beats)}
@@ -910,6 +1005,9 @@ def _hydrate_storyboards(
         frames = _repair_episode_frame_traces(frames, draft, trace)
         _assert_frames_reference_approved_trace(frames, draft, trace, episode_no=episode.episode_no)
         frames = _apply_character_contract(frames, draft, beats, trace)
+        frames, comprehension = ensure_comprehensible(frames, list(draft.story_map) or beats, chat)
+        if comprehension_reports is not None:
+            comprehension_reports.append({"episode_no": episode.episode_no, **comprehension})
         hydrated.append(
             episode.model_copy(
                 update={
@@ -1048,6 +1146,11 @@ def _generate_batch_frames(
 ) -> list[StoryboardFrameDraft]:
     """Ask the model for one batch, retrying with a targeted repair request (max 3 attempts)."""
     contract = _batch_contract(draft, batch_beats)
+    must_say = {
+        scene.narrative_beat_id: list(scene.must_say)
+        for scene in draft.narrative_beats
+        if scene.must_say and scene.narrative_beat_id in contract.narrative_beat_ids
+    }
     resolver = CharacterResolver(trace.canonical_character_ids, draft)
     repair_context: dict[str, Any] | None = None
     batch_frames: list[StoryboardFrameDraft] = []
@@ -1116,7 +1219,14 @@ def _generate_batch_frames(
         missing_narrative_beat_ids = [
             beat_id for beat_id in contract.narrative_beat_ids if beat_id not in actual_narrative_beat_ids
         ]
-        if len(batch_frames) >= contract.minimum_frames and not missing_narrative_beat_ids:
+        # A frame whose narration leaves out its key detail is asked for again;
+        # on the last attempt it is kept and the comprehension check decides.
+        unclear = unstated_must_say(batch_frames, must_say)
+        if (
+            len(batch_frames) >= contract.minimum_frames
+            and not missing_narrative_beat_ids
+            and (not unclear or attempt == _STORYBOARD_MAX_ATTEMPTS)
+        ):
             break
         if attempt == _STORYBOARD_MAX_ATTEMPTS:
             missing = ", ".join(missing_narrative_beat_ids) or "无（仅数量不足）"
@@ -1125,13 +1235,14 @@ def _generate_batch_frames(
                 f"第 {episode.episode_no} 集第 {batch_no} 批分镜密度不足：要求至少 {contract.minimum_frames} 个，"
                 f"实际有效 {len(batch_frames)} 个；缺失叙事单元：{missing}。已尝试定向补生成 2 次。",
             )
-        wanted_ids = missing_narrative_beat_ids or wanted_ids
+        redo_ids = [*missing_narrative_beat_ids, *(item["narrative_beat_id"] for item in unclear)]
+        wanted_ids = list(dict.fromkeys(redo_ids)) or wanted_ids
         repair_context = {
             "attempt": attempt,
             "required_minimum_frame_count": contract.minimum_frames,
             "actual_frame_count": len(batch_frames),
-            "missing_narrative_beat_ids": missing_narrative_beat_ids,
-            "rejected_frames": completion.skipped,
+            "missing_narrative_beat_ids": list(dict.fromkeys(redo_ids)),
+            "rejected_frames": [*completion.skipped, *unclear],
             "instruction": "只补充缺失叙事单元，保留已有剧情顺序，不要复制已有分镜或拆成多集。"
             "rejected_frames 说明了上一轮被退回的原因（如画面出现了本场景禁止出现的角色），请修正。",
         }
@@ -1167,6 +1278,11 @@ def _storyboard_batch_payload(
                 "narrative_beat_id": narrative_id,
                 "story_event": beat_summary.get(contract.narrative_to_story_beat_id.get(narrative_id, ""), ""),
                 "purpose": getattr(narrative_index.get(narrative_id), "effect", ""),
+                **(
+                    {"must_say": list(narrative_index[narrative_id].must_say)}
+                    if narrative_id in narrative_index and narrative_index[narrative_id].must_say
+                    else {}
+                ),
             }
             for narrative_id in contract.narrative_beat_ids
         ],

@@ -678,6 +678,7 @@ def evaluate_adaptation_quality(plan: Any) -> dict[str, Any]:
     # episode-level gates only apply once episodes exist (i.e. after episode-plan).
     if episodes:
         issues += _episode_plan_issues(plan, episodes, map_ids)
+        issues += _comprehension_issues(plan)
     elif not getattr(plan, "source_beats", None):
         issues.append(_issue("episodes.empty", 0, "改编没有剧集"))
 
@@ -698,6 +699,28 @@ def evaluate_adaptation_quality(plan: Any) -> dict[str, Any]:
         )
     )
     return {"blocked": bool(issues), "issues": issues, "source_beat_coverage": coverage}
+
+
+def _comprehension_issues(plan: Any) -> list[dict[str, Any]]:
+    """The narration-only viewer could not explain how the story works out."""
+    report = dict((getattr(plan, "generation_diagnostics", {}) or {}).get("comprehension") or {})
+    if report.get("status") != "failed":
+        return []
+    failed = [
+        question
+        for episode in report.get("episodes") or []
+        for question in episode.get("questions") or []
+        if not question.get("passed")
+    ]
+    summary = "；".join(f"{q.get('question')}（还缺：{q.get('missing')}）" for q in failed[:3])
+    return [
+        _issue(
+            "story.logic_unclear",
+            0,
+            f"只听旁白讲不清关键情节：{summary}。已自动改写一次旁白仍未通过，请重新生成分镜。",
+            {"questions": failed},
+        )
+    ]
 
 
 def _planning_error_issues(plan: Any) -> list[dict[str, Any]]:

@@ -209,6 +209,26 @@ def explain_failure(
             ],
             action=(ACTION_CONTINUE, ("重画这一页", "Redraw this page")),
         )
+    if "story.logic_unclear" in text or "只听旁白讲不清关键情节" in text:
+        return _issue(
+            "story_logic_unclear",
+            ("故事的关键情节没讲清楚", "The story's key reasoning is not explained"),
+            (
+                "系统只听这一集的旁白，回答不出关键问题（比如作弊是怎么被发现的）。自动改写过一次旁白，仍然不够清楚。",
+                "Listening only to the narration, the checker could not answer the story's key question "
+                "(for example, how the cheating was found out). The narration was rewritten once and is still unclear.",
+            ),
+            [
+                (
+                    "重新生成剧本和分镜，通常第二次就能讲清楚。",
+                    "Regenerate the script and storyboard; it usually becomes clear on the second try.",
+                ),
+                (
+                    "也可以在分镜里直接修改那几格的旁白，把线索和推理写出来。",
+                    "Or edit the narration of those frames yourself so it states the clue and the reasoning.",
+                ),
+            ],
+        )
     if "审核不可用" in text or ("multimodal" in lowered and "not configured" in lowered):
         return _issue(
             "multimodal_missing",

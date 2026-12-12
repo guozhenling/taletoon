@@ -9,13 +9,32 @@ from __future__ import annotations
 import json
 from typing import Any
 
-ADAPTATION_PROMPT_VERSION = "fairy_tale_v3_adaptation_v2"
+ADAPTATION_PROMPT_VERSION = "fairy_tale_v3_adaptation_v3"
 EPISODE_PROMPT_VERSION = "fairy_tale_v3_episode_v1"
-STORYBOARD_PROMPT_VERSION = "fairy_tale_v3_storyboard_v2"
+STORYBOARD_PROMPT_VERSION = "fairy_tale_v3_storyboard_v3"
 QUALITY_REVIEW_PROMPT_VERSION = "fairy_tale_v3_quality_review_v1"
 
 _PROMPT_SUMMARY_LIMIT = 560
 _PROMPT_PAYLOAD_LIMIT = 60_000
+# The full approved text goes to the planner only when it fits comfortably; longer
+# sources (an Odyssey chapter) already carry their original paragraphs as beats.
+SOURCE_TEXT_PROMPT_LIMIT = 30_000
+
+KEY_DETAIL_RULES = (
+    "key_details 记录观众必须“听到”才能看懂后面剧情的故事逻辑，尤其是破案、识破骗局、解谜、计谋类情节："
+    "setup=伏笔，后面会被当作证据或理由的事实（例如：七年后罐里的旧橄榄已经烂了，他买来新橄榄换掉）；"
+    "clue=角色注意到的具体线索（例如：罐里的橄榄非常新鲜）；"
+    "inference=从线索得出的结论，以及支撑结论的常识或证词（例如：橄榄最多放三年，这罐是今年的新货，所以有人换过橄榄，也就是动过罐子），"
+    "inference 必须附 question，即观众只听旁白就应能回答的问题（例如：How did they find out the friend had cheated?）；"
+    "payoff=结论带来的结果。"
+    "必须从原文找出这些细节，用简短具体的英文写，不能写成“发现了线索”“想到了办法”这种空话；"
+    "没有推理链的普通节点 key_details 为空数组，不要硬凑。"
+)
+
+
+def _bounded_source_text(source_payload: dict[str, Any]) -> str:
+    text = str(source_payload.get("source_text") or "").strip()
+    return text if 0 < len(text) <= SOURCE_TEXT_PROMPT_LIMIT else ""
 
 
 def _excerpt_summary(value: Any) -> str:
@@ -65,24 +84,31 @@ def build_adaptation_prompt(
         "不得创建、翻译、编号或重命名角色 ID。"
         "输出完整故事摘要、来源节点改写和角色设定。事实账本、叙事桥接、场景节点和角色生命周期由系统基于已审核来源确定性补齐，模型不得重复输出这些大数组。仅输出严格 JSON，不输出额外说明。"
     )
-    prompt_source, source_compacted = _compact_source_payload(source_payload)
+    source_text = _bounded_source_text(source_payload)
+    prompt_source, source_compacted = _compact_source_payload(
+        {key: value for key, value in source_payload.items() if key != "source_text"}
+    )
     source_compaction_notice = (
         "请求摘要已压缩；必须保留全部 beat_id 和顺序，不能把缺失的中间原文当作不存在。\n" if source_compacted else ""
     )
     user = (
         f"来源: {prompt_source}\n"
-        f"age_range: {age_range}\n"
+        + (f"已审核原文全文（用于找出推理细节，不要逐字照抄）:\n{source_text}\n" if source_text else "")
+        + f"age_range: {age_range}\n"
         f"narration_language: {narration_language}\n"
         f"pacing_preference: {pacing_preference}\n"
         f"adaptation_strength: {adaptation_strength}\n"
         "adaptation_strength 只能影响适龄措辞和叙述紧凑度，不能删除、改写或颠倒来源剧情节点。\n"
         + source_compaction_notice
-        + '输出 JSON schema: {"full_synopsis": str, "story_map": [{"beat_id": str, "summary": str, "order": int}], '
+        + '输出 JSON schema: {"full_synopsis": str, "story_map": [{"beat_id": str, "summary": str, "order": int, '
+        '"key_details": [{"role": "setup|clue|inference|payoff", "text": str, "question": str}]}], '
         '"character_bible": [{"character_id": str, "name": str, "goal": str, "role": str, '
         '"appearance": {"kind": "person|creature|object", "age": str, "build": str, "face_and_hair": str, '
         '"outfit": str, "palette": [str], "signature_props": [str], "distinctive_features": str}}]}。'
-        "story_map 必须覆盖全部来源节点；每个 summary 只写 1-2 句、最多 120 字，不能省略节点。"
-        "appearance 是该角色贯穿全片的唯一标准外貌，供角色设定图和每一页漫画共用：用简洁具体、可直接画出的英文描述，"
+        "story_map 必须覆盖全部来源节点；每个 summary 只写 1-2 句、最多 120 字，不能省略节点，"
+        "但如果节点里有推理所依赖的事实，summary 必须保留它，不能只写结论。"
+        + KEY_DETAIL_RULES
+        + "appearance 是该角色贯穿全片的唯一标准外貌，供角色设定图和每一页漫画共用：用简洁具体、可直接画出的英文描述，"
         "符合故事的时代与地域、适合儿童观看；palette 给 3-4 个主色，signature_props 最多 2 件；"
         "物品角色（如神灯、戒指）kind 为 object，只描述形状、材质和颜色；不要写镜头、动作或情绪。"
     )
@@ -133,7 +159,11 @@ def build_storyboard_prompt(batch_payload: dict[str, Any], *, age_range: str) ->
         "不能重复上一格的旁白，也不能只加 First、Then、After that 之类的连接词。"
         "characters 只写本格画面中出现的角色，使用 cast 中的名字；cast 之外的路人写进 visual_action 即可，不要编造新的具名角色。"
         "如果输入有 previous_batch_state，第一格从该状态继续，不得重置角色、地点、道具或事件进度。"
-        "如果输入有 repair_request，只为其中 missing_narrative_beat_ids 写分镜。"
+        "如果输入有 repair_request，只为其中 missing_narrative_beat_ids 写分镜，并修正 rejected_frames 里说明的问题。"
+        "成片只朗读和显示 narration，dialogue_segments 不会出现在视频里：任何观众理解剧情需要的信息都必须写进 narration。"
+        "narrative_units 里的 must_say 是这一格旁白必须用孩子听得懂的话明确说出的内容，可以换措辞，"
+        "但不能只说“发现了一个线索”“想到了好办法”“真相大白”而不说线索和推理是什么；"
+        "must_say 涉及道具的状态（例如烂掉的旧橄榄、新鲜的橄榄）时，visual_action 用近景或特写把这个状态画清楚。"
         "narration、subtitle_text 和对白使用自然英文，单词之间有正常空格；内容符合 age_range 的适龄要求。横屏 16:9 构图。"
         "仅输出严格 JSON，不输出说明。"
     )
