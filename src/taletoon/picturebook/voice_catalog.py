@@ -18,7 +18,9 @@ _PREVIEW_SAMPLES = {
     "en": "Once upon a time, a little adventure was about to begin.",
     "zh": "从前，有一段奇妙的小冒险即将开始。",
 }
-_VOICES = (
+# Voice names belong to a TTS provider: MiMo's named voices, or OpenAI's
+# multilingual ones. The picker offers the set for the configured provider.
+_MIMO_VOICES = (
     {"voice_id": "chloe", "language": "en", "label": "Chloe", "provider_voice": "Chloe"},
     {"voice_id": "mia", "language": "en", "label": "Mia", "provider_voice": "Mia"},
     {"voice_id": "milo", "language": "en", "label": "Milo", "provider_voice": "Milo"},
@@ -28,6 +30,17 @@ _VOICES = (
     {"voice_id": "suda", "language": "zh", "label": "苏打", "provider_voice": "苏打"},
     {"voice_id": "baihua", "language": "zh", "label": "白桦", "provider_voice": "白桦"},
 )
+_OPENAI_VOICES = (
+    {"voice_id": "coral", "language": "en", "label": "Coral", "provider_voice": "coral"},
+    {"voice_id": "nova", "language": "en", "label": "Nova", "provider_voice": "nova"},
+    {"voice_id": "fable", "language": "en", "label": "Fable", "provider_voice": "fable"},
+    {"voice_id": "onyx", "language": "en", "label": "Onyx", "provider_voice": "onyx"},
+    {"voice_id": "shimmer", "language": "zh", "label": "Shimmer（多语言）", "provider_voice": "shimmer"},
+    {"voice_id": "sage", "language": "zh", "label": "Sage（多语言）", "provider_voice": "sage"},
+    {"voice_id": "alloy", "language": "zh", "label": "Alloy（多语言）", "provider_voice": "alloy"},
+    {"voice_id": "echo", "language": "zh", "label": "Echo（多语言）", "provider_voice": "echo"},
+)
+_ALL_VOICES = _MIMO_VOICES + _OPENAI_VOICES
 
 
 class VoicePreviewUnavailable(ValueError):
@@ -37,8 +50,17 @@ class VoicePreviewUnavailable(ValueError):
         self.detail = detail
 
 
+def _active_voices() -> tuple[dict[str, str], ...]:
+    """Voices of the configured TTS provider (MiMo or OpenAI-compatible)."""
+    from taletoon.model_settings.service import resolve_provider_runtime_config
+    from taletoon.picturebook.tts_client import _is_mimo_chat_tts_config
+
+    config = resolve_provider_runtime_config("tts")
+    return _MIMO_VOICES if _is_mimo_chat_tts_config(config.base_url, config.model_name) else _OPENAI_VOICES
+
+
 def _voice_by_id(voice_id: str) -> dict[str, str] | None:
-    return next((voice for voice in _VOICES if voice["voice_id"] == voice_id), None)
+    return next((voice for voice in _ALL_VOICES if voice["voice_id"] == voice_id), None)
 
 
 def _preview_path(voice_id: str) -> Path | None:
@@ -56,18 +78,19 @@ def _preview_path(voice_id: str) -> Path | None:
 
 
 def list_fairy_tale_voices() -> dict[str, list[dict[str, str]]]:
-    """Return only configured voices whose locally cached sample is present."""
+    """Voices of the configured TTS provider; ``preview_path`` is empty until a sample is cached.
+
+    A missing sample only disables listening: the voice can still be chosen.
+    """
     grouped: dict[str, list[dict[str, str]]] = {"en": [], "zh": []}
-    for voice in _VOICES:
+    for voice in _active_voices():
         preview_path = _preview_path(voice["voice_id"])
-        if preview_path is None:
-            continue
         grouped[voice["language"]].append(
             {
                 "voice_id": voice["voice_id"],
                 "language": voice["language"],
                 "label": voice["label"],
-                "preview_path": str(preview_path),
+                "preview_path": str(preview_path) if preview_path else "",
             }
         )
     return grouped
@@ -90,7 +113,7 @@ def seed_fairy_tale_voice_previews(
     """Generate each approved sample once; request paths never call this function."""
     active_provider = provider or _default_tts_provider
     created = 0
-    for voice in _VOICES:
+    for voice in _active_voices():
         if not force and _preview_path(voice["voice_id"]) is not None:
             continue
         audio = _invoke_tts_provider(

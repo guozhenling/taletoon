@@ -862,8 +862,10 @@ def list_fairy_tale_voices_route() -> dict[str, list[dict[str, str | bool]]]:
                     "voice_id": item["voice_id"],
                     "language": language,
                     "label": item["label"],
-                    "preview_available": True,
-                    "preview_url": f"/picturebooks/fairy-tale-voices/{item['voice_id']}/preview",
+                    "preview_available": bool(item["preview_path"]),
+                    "preview_url": (
+                        f"/picturebooks/fairy-tale-voices/{item['voice_id']}/preview" if item["preview_path"] else ""
+                    ),
                 }
             )
     return {"voices": voices}
@@ -1741,6 +1743,11 @@ def create_autonomous_fairy_tale_production(request: AutonomousProductionRequest
                 "project_id": str(payload.get("project_id") or ""),
                 "settings_snapshot_hash": str(payload.get("settings_snapshot_hash") or ""),
             }
+
+    from taletoon.model_settings.service import production_model_gaps
+
+    if gaps := production_model_gaps():
+        raise _http_400("还不能开始制作，缺少以下模型配置（改完 .env 无需重启）：" + "；".join(gaps))
 
     project_id = "ft_auto_" + hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()[:16]
     project_request = FairyTaleProjectCreateRequest(

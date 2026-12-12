@@ -69,8 +69,8 @@ _BODY = """
       <label>改编强度<select id="ft-adaptation-strength"><option value="source_faithful">忠实原故事</option><option value="child_friendly">儿童友好</option><option value="short_video">短视频改编</option></select></label>
       <label>画风预设<select id="ft-visual-style-preset"><option value="european_fairy_tale_comic_v1">欧式童话漫画</option><option value="storybook_comic_v1">温暖绘本漫画</option><option value="japanese_kids_comic_v1">日系儿童漫画</option></select></label>
       <p class="ft-fixed-format">固定 16:9 横屏。每次创作均交付英文版和中文版视频及字幕。</p>
-      <label>英文配音<select id="ft-english-voice" disabled><option value="">正在加载可试听音色…</option></select><span class="ft-status" data-voice-catalog-status="en">正在读取已缓存音色…</span><button type="button" class="btn" data-preview-voice="en" disabled>试听英文</button></label>
-      <label>中文配音<select id="ft-chinese-voice" disabled><option value="">正在加载可试听音色…</option></select><span class="ft-status" data-voice-catalog-status="zh">正在读取已缓存音色…</span><button type="button" class="btn" data-preview-voice="zh" disabled>试听中文</button></label>
+      <label>英文配音<select id="ft-english-voice" disabled><option value="">正在加载配音音色…</option></select><span class="ft-status" data-voice-catalog-status="en">正在读取配音音色…</span><button type="button" class="btn" data-preview-voice="en" disabled>试听英文</button></label>
+      <label>中文配音<select id="ft-chinese-voice" disabled><option value="">正在加载配音音色…</option></select><span class="ft-status" data-voice-catalog-status="zh">正在读取配音音色…</span><button type="button" class="btn" data-preview-voice="zh" disabled>试听中文</button></label>
       <label>英文语速<input id="ft-english-speed" type="number" min="0.5" max="2" step="0.05" value="__ENGLISH_SPEED_DEFAULT__" /></label>
       <label>中文语速<input id="ft-chinese-speed" type="number" min="0.5" max="2" step="0.05" value="__CHINESE_SPEED_DEFAULT__" /></label>
       <label>人声音量<input id="ft-shared-volume" type="number" min="0" max="2" step="0.05" value="1" /></label>
@@ -682,20 +682,29 @@ _JS = """
   function voiceCatalogReady() {
     return ['en', 'zh'].every(language => {
       const select = document.getElementById(language === 'en' ? 'ft-english-voice' : 'ft-chinese-voice');
-      return !select.disabled && Boolean(select.value) && Boolean(select.options[select.selectedIndex] && select.options[select.selectedIndex].dataset.previewUrl);
+      return !select.disabled && Boolean(select.value);
     });
+  }
+  function updateVoicePreviewButton(language) {
+    const select = document.getElementById(language === 'en' ? 'ft-english-voice' : 'ft-chinese-voice');
+    const option = select.options[select.selectedIndex];
+    document.querySelector('[data-preview-voice="' + language + '"]').disabled = select.disabled || !(option && option.dataset.previewUrl);
   }
   function setVoiceCatalogState(language, voices, message) {
     const select = document.getElementById(language === 'en' ? 'ft-english-voice' : 'ft-chinese-voice');
     const preview = document.querySelector('[data-preview-voice="' + language + '"]');
     const status = document.querySelector('[data-voice-catalog-status="' + language + '"]');
     if (!voices.length) {
-      select.innerHTML = '<option value="">没有可用的已缓存音色</option>';
-      select.disabled = true; preview.disabled = true; status.textContent = message || '没有可用的已缓存音色。'; status.dataset.kind = 'error';
+      select.innerHTML = '<option value="">没有可用音色</option>';
+      select.disabled = true; preview.disabled = true; status.textContent = message || '没有可用音色。'; status.dataset.kind = 'error';
       return;
     }
     select.innerHTML = voices.map(voice => '<option value="' + escapeHtml(voice.voice_id) + '" data-preview-url="' + escapeHtml(voice.preview_url || '') + '">' + escapeHtml(voice.label || voice.voice_id) + '</option>').join('');
-    select.disabled = false; preview.disabled = false; status.textContent = ''; status.dataset.kind = '';
+    select.disabled = false; select.onchange = () => updateVoicePreviewButton(language);
+    const cached = voices.some(voice => voice.preview_url);
+    status.textContent = cached ? '' : '暂无试听样本，可直接选择。生成试听：python scripts/seed_fairy_tale_voice_previews.py（会调用配音模型）';
+    status.dataset.kind = cached ? '' : 'info';
+    updateVoicePreviewButton(language);
   }
   function updateVoiceCatalogSubmitAvailability() {
     document.getElementById('ft-submit-creation').disabled = !voiceCatalogReady();
@@ -704,7 +713,7 @@ _JS = """
     const submit = document.getElementById('ft-submit-creation'); submit.disabled = true;
     fetch(apiBase + '/fairy-tale-voices').then(jsonResponse).then(data => {
       const voices = data.voices || [];
-      ['en', 'zh'].forEach(language => setVoiceCatalogState(language, voices.filter(voice => voice.language === language && voice.preview_url), '没有可用的已缓存音色。'));
+      ['en', 'zh'].forEach(language => setVoiceCatalogState(language, voices.filter(voice => voice.language === language), '配音模型没有可用音色。'));
       updateVoiceCatalogSubmitAvailability();
     }).catch(error => {
       ['en', 'zh'].forEach(language => setVoiceCatalogState(language, [], formatApiError(error, '缓存试听音色加载失败。')));
@@ -723,7 +732,7 @@ _JS = """
   }
 
   function submitAutonomousProduction() {
-    if (state.submissionInFlight || !state.source || !voiceCatalogReady()) { if (!voiceCatalogReady()) setStatus('请先选择每种语言的已缓存试听音色。', 'error'); return; }
+    if (state.submissionInFlight || !state.source || !voiceCatalogReady()) { if (!voiceCatalogReady()) setStatus('请先为英文和中文各选择一个配音音色。', 'error'); return; }
     const button = document.getElementById('ft-submit-creation'); state.submissionInFlight = true; button.disabled = true;
     const original = button.textContent; button.textContent = '正在提交创作任务…';
     const body = { source_id: state.source.source_id, settings: creativeSettingsPayload() };

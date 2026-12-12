@@ -71,7 +71,7 @@ def _load_page(page: Page) -> None:
 
 def _open_settings(page: Page) -> None:
     _load_page(page)
-    create_button = page.locator(".ft-create-button")
+    create_button = page.locator("[data-source-primary]").first
     create_button.wait_for()
     create_button.click()
     page.locator("#ft-submit-creation").wait_for()
@@ -106,7 +106,7 @@ def test_browser_submits_canonical_voice_speed_defaults_once(browser_page: Page)
     _install_api_stub(browser_page, responses, submissions)
 
     _open_settings(browser_page)
-    browser_page.locator("#ft-english-voice option[value='nova']").wait_for()
+    browser_page.locator("#ft-english-voice option[value='nova']").wait_for(state="attached")
     browser_page.evaluate(
         """() => {
             const button = document.getElementById('ft-submit-creation');
@@ -144,6 +144,27 @@ def test_browser_blocks_submit_when_cached_voice_catalog_is_unavailable(
     assert submissions == []
 
 
+def test_browser_allows_submit_when_voices_have_no_cached_preview(browser_page: Page) -> None:
+    responses = _default_responses(
+        voices=[
+            {"voice_id": "coral", "language": "en", "label": "Coral", "preview_url": ""},
+            {"voice_id": "shimmer", "language": "zh", "label": "Shimmer", "preview_url": ""},
+        ]
+    )
+    submissions: list[dict[str, Any]] = []
+    _install_api_stub(browser_page, responses, submissions)
+
+    _open_settings(browser_page)
+    browser_page.locator("#ft-english-voice option[value='coral']").wait_for(state="attached")
+    assert browser_page.locator("#ft-submit-creation").is_enabled()
+    assert browser_page.locator("[data-preview-voice='en']").is_disabled()
+    assert "seed_fairy_tale_voice_previews" in browser_page.locator("[data-voice-catalog-status='en']").inner_text()
+
+    browser_page.locator("#ft-submit-creation").click()
+    browser_page.wait_for_timeout(100)
+    assert submissions and submissions[0]["settings"]["english_voice"]["voice"] == "coral"
+
+
 @pytest.mark.parametrize("status", ("paused", "succeeded"))
 def test_browser_renders_escaped_structured_quality_details(browser_page: Page, status: str) -> None:
     responses = _default_responses(
@@ -178,7 +199,7 @@ def test_browser_renders_escaped_structured_quality_details(browser_page: Page, 
     _install_api_stub(browser_page, responses, submissions)
 
     _open_settings(browser_page)
-    browser_page.locator("#ft-english-voice option[value='nova']").wait_for()
+    browser_page.locator("#ft-english-voice option[value='nova']").wait_for(state="attached")
     browser_page.locator("#ft-submit-creation").click()
     details = browser_page.locator("[data-production-details]")
     details.wait_for()

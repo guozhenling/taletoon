@@ -347,3 +347,23 @@ def update_tts_model_settings(update: TtsModelSettingsUpdate) -> ModelSettingsRe
             has_api_key=has_key,
         )
     return get_model_settings()
+
+
+def production_model_gaps() -> list[str]:
+    """What automatic comic production still needs, checked before anything is paid for.
+
+    Production runs text planning, page images, a multimodal character review
+    of every page, and narration. Each must have a key (and multimodal must be
+    switched on with an endpoint), or the run would stop midway.
+    """
+    settings = Settings()
+    gaps = []
+    if not settings.llm_api_key:
+        gaps.append("文本模型：在 .env 设置 LLM_API_KEY")
+    if not resolve_provider_runtime_config("image").has_api_key:
+        gaps.append("图片模型：在 .env 设置 IMAGE_API_KEY")
+    if not (settings.multimodal_enabled and settings.multimodal_base_url and settings.multimodal_api_key):
+        gaps.append("多模态模型（逐页审核角色）：设置 MULTIMODAL_ENABLED=true、MULTIMODAL_BASE_URL、MULTIMODAL_API_KEY")
+    if not resolve_provider_runtime_config("tts").has_api_key:
+        gaps.append("配音模型：在 .env 设置 TTS_API_KEY")
+    return gaps

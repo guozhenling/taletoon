@@ -25,11 +25,27 @@ def test_voice_catalog_groups_only_cached_english_and_chinese_choices(tmp_path, 
     assert all(voice["preview_path"] for voices in catalog.values() for voice in voices)
 
 
-def test_voice_catalog_hides_entries_without_a_cached_preview(tmp_path, monkeypatch) -> None:
+def test_voice_catalog_lists_choosable_voices_before_any_preview_is_cached(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     from taletoon.picturebook.voice_catalog import list_fairy_tale_voices
 
-    assert list_fairy_tale_voices() == {"en": [], "zh": []}
+    catalog = list_fairy_tale_voices()
+
+    assert len(catalog["en"]) == 4 and len(catalog["zh"]) == 4
+    assert all(voice["preview_path"] == "" for voices in catalog.values() for voice in voices)
+
+
+def test_voice_catalog_follows_the_configured_tts_provider(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    from taletoon.picturebook.voice_catalog import list_fairy_tale_voices
+
+    openai_ids = {voice["voice_id"] for voices in list_fairy_tale_voices().values() for voice in voices}
+    monkeypatch.setenv("TTS_BASE_URL", "https://api.xiaomimimo.com/v1/chat/completions")
+    monkeypatch.setenv("TTS_MODEL", "mimo-v2-tts")
+    mimo_ids = {voice["voice_id"] for voices in list_fairy_tale_voices().values() for voice in voices}
+
+    assert "coral" in openai_ids and "chloe" not in openai_ids
+    assert "chloe" in mimo_ids and "coral" not in mimo_ids
 
 
 def test_seed_script_uses_injected_provider_and_is_idempotent(tmp_path, monkeypatch) -> None:

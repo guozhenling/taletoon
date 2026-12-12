@@ -35,6 +35,18 @@ def _configure_env(monkeypatch, tmp_path) -> str:
     return database_url
 
 
+def _configure_production_models(monkeypatch) -> None:
+    for name, value in {
+        "LLM_API_KEY": "test-llm",
+        "IMAGE_API_KEY": "test-image",
+        "TTS_API_KEY": "test-tts",
+        "MULTIMODAL_ENABLED": "true",
+        "MULTIMODAL_BASE_URL": "https://multimodal.test/v1",
+        "MULTIMODAL_API_KEY": "test-multimodal",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
 def _create_client() -> TestClient:
     app = FastAPI()
     # fairy-tale router first so static /fairy-tale-* paths win over /{project_id}.
@@ -65,7 +77,7 @@ def test_voice_catalog_and_preview_routes_never_invoke_provider(tmp_path, monkey
     monkeypatch.setattr("taletoon.picturebook.voice_catalog._default_tts_provider", fail_if_called)
     client = _create_client()
     catalog_response = client.get("/picturebooks/fairy-tale-voices")
-    preview_response = client.get("/picturebooks/fairy-tale-voices/chloe/preview")
+    preview_response = client.get("/picturebooks/fairy-tale-voices/coral/preview")
 
     assert catalog_response.status_code == 200, catalog_response.text
     voices = catalog_response.json()["voices"]
@@ -348,8 +360,32 @@ def test_fairy_tale_sources_returns_reviewed_catalog(tmp_path, monkeypatch) -> N
     assert three["source_beats"]
 
 
+def test_voice_catalog_offers_voices_without_cached_previews(tmp_path, monkeypatch) -> None:
+    _configure_env(monkeypatch, tmp_path)
+    voices = _create_client().get("/picturebooks/fairy-tale-voices").json()["voices"]
+
+    assert {item["language"] for item in voices} == {"en", "zh"}
+    assert all(item["preview_available"] is False and item["preview_url"] == "" for item in voices)
+
+
+def test_autonomous_production_refuses_to_start_without_required_models(tmp_path, monkeypatch) -> None:
+    _configure_env(monkeypatch, tmp_path)
+    for name in ("LLM_API_KEY", "IMAGE_API_KEY", "TTS_API_KEY", "OPENAI_API_KEY", "MULTIMODAL_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    response = _create_client().post(
+        "/picturebooks/fairy-tale-projects/autonomous-production",
+        json={"source_id": "three_little_pigs", "settings": {"pacing": "brisk"}},
+    )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    for label in ("文本模型", "图片模型", "多模态模型", "配音模型"):
+        assert label in detail
+
+
 def test_autonomous_production_returns_redacted_canonical_parent_task(tmp_path, monkeypatch) -> None:
     _configure_env(monkeypatch, tmp_path)
+    _configure_production_models(monkeypatch)
     client = _create_client()
     payload = {
         "source_id": "three_little_pigs",
@@ -396,6 +432,7 @@ def test_autonomous_production_returns_redacted_canonical_parent_task(tmp_path, 
 
 def test_concurrent_autonomous_api_requests_create_one_project_and_task(tmp_path, monkeypatch) -> None:
     database_url = _configure_env(monkeypatch, tmp_path)
+    _configure_production_models(monkeypatch)
     from taletoon.api import fairy_tale_routes
 
     _create_client().get("/picturebooks/fairy-tale-sources")
