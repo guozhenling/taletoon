@@ -136,7 +136,7 @@ MODEL_SETTINGS_EN: dict[str, str] = {
     "未配置": "not configured",
     "原生请求尺寸": "Native request size",
     "最终画幅：1920x1080。": "Final frame: 1920×1080. ",
-    "未配置时，新童话横版页面会在调用图片模型前被阻止。": "Until this is set, new landscape fairy-tale pages are blocked before the image model is called.",
+    "未配置时，新童话横版页面会在调用图片模型前被阻止。可在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）。": "Until this is set, new landscape fairy-tale pages are blocked before the image model is called. Set IMAGE_CANVAS_SIZE=1920x1080 (a 16:9 size the image model supports) in .env.",
     "保存图片模型": "Save image model",
     "语音 TTS 模型": "Speech (TTS) model",
     "用于绘本英文配音，推荐慢速、清晰、幼儿友好音色。": "Narrates the stories. Slow, clear, child-friendly voices work best.",

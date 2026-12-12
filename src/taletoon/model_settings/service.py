@@ -199,12 +199,25 @@ def _tts_from_env(settings: Settings) -> SafeModelSettings:
     )
 
 
+def image_canvas_profile_from_env(settings: Settings | None = None) -> ImageCanvasProfile | None:
+    """The canvas profile declared by IMAGE_CANVAS_SIZE, or None when unset or invalid."""
+    sizes = [size.strip() for size in (settings or Settings()).image_canvas_size.split(",") if size.strip()]
+    if not sizes:
+        return None
+    try:
+        return ImageCanvasProfile(profile_id="env-image-canvas", supported_sizes=sizes, comic_landscape_size=sizes[0])
+    except ValueError:
+        return None
+
+
 def get_model_settings() -> ModelSettingsResponse:
     """Merge persisted model-config rows over env defaults. Never returns keys."""
     settings = Settings()
     text = _text_from_env(settings)
     multimodal = _multimodal_from_env(settings)
-    image = _image_from_env(settings)
+    image = _image_from_env(settings).model_copy(
+        update={"image_canvas_profile": image_canvas_profile_from_env(settings)}
+    )
     tts = _tts_from_env(settings)
     with session_scope(settings.database_url) as session:
         text_row = get_model_setting(session, "text")
@@ -234,7 +247,7 @@ def get_model_settings() -> ModelSettingsResponse:
         image_row = get_model_setting(session, "image")
         if image_row is not None:
             image_runtime = resolve_provider_runtime_config("image")
-            image_canvas_profile = None
+            image_canvas_profile = image_canvas_profile_from_env(settings)
             if (profile_data := (image_row.strategy_json or {}).get("image_canvas_profile")) is not None:
                 image_canvas_profile = ImageCanvasProfile.model_validate(profile_data)
             image = SafeImageModelSettings(
@@ -362,6 +375,8 @@ def production_model_gaps() -> list[str]:
         gaps.append("文本模型：在 .env 设置 LLM_API_KEY")
     if not resolve_provider_runtime_config("image").has_api_key:
         gaps.append("图片模型：在 .env 设置 IMAGE_API_KEY")
+    if get_model_settings().image.image_canvas_profile is None:
+        gaps.append("图片尺寸：在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）")
     if not (settings.multimodal_enabled and settings.multimodal_base_url and settings.multimodal_api_key):
         gaps.append("多模态模型（逐页审核角色）：设置 MULTIMODAL_ENABLED=true、MULTIMODAL_BASE_URL、MULTIMODAL_API_KEY")
     if not resolve_provider_runtime_config("tts").has_api_key:

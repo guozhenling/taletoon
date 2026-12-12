@@ -60,7 +60,7 @@ def _image_model_form() -> str:
         '<h3 id="image-canvas-profile-title">童话横版画幅</h3>'
         '<p class="muted">Provider：<span id="image-canvas-provider">—</span>；模型：<span id="image-canvas-model">—</span>；配置档案：<span id="image-canvas-profile-id">未配置</span></p>'
         '<label>原生请求尺寸 <select id="image-canvas-size" disabled></select></label>'
-        '<p class="muted">最终画幅：1920x1080。<span id="image-canvas-policy">未配置时，新童话横版页面会在调用图片模型前被阻止。</span></p>'
+        '<p class="muted">最终画幅：1920x1080。<span id="image-canvas-policy">未配置时，新童话横版页面会在调用图片模型前被阻止。可在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）。</span></p>'
         "</section>"
         '<div class="field-error" id="image-model-error"></div>'
         '<div class="submit-row"><button class="primary btn" id="image-save">保存图片模型</button>'
@@ -101,7 +101,7 @@ _SETTINGS_JS = r"""
     imageCanvasProfile = profile;
     if (!profile) {
       sizeSelect.disabled = true;
-      q("#image-canvas-policy").textContent = "未配置时，新童话横版页面会在调用图片模型前被阻止。";
+      q("#image-canvas-policy").textContent = "未配置时，新童话横版页面会在调用图片模型前被阻止。可在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）。";
       return;
     }
     (profile.supported_sizes || []).forEach(function (size) {

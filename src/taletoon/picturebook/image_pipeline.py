@@ -75,7 +75,9 @@ def _canvas_profile(image_settings) -> ImageCanvasProfile | None:
         if isinstance(strategy, dict):
             profile = strategy.get("image_canvas_profile")
     if profile is None:
-        return None
+        from taletoon.model_settings.service import image_canvas_profile_from_env
+
+        return image_canvas_profile_from_env()
     if isinstance(profile, ImageCanvasProfile):
         return profile
     try:

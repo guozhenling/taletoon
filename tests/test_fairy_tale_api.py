@@ -39,6 +39,7 @@ def _configure_production_models(monkeypatch) -> None:
     for name, value in {
         "LLM_API_KEY": "test-llm",
         "IMAGE_API_KEY": "test-image",
+        "IMAGE_CANVAS_SIZE": "1920x1080",
         "TTS_API_KEY": "test-tts",
         "MULTIMODAL_ENABLED": "true",
         "MULTIMODAL_BASE_URL": "https://multimodal.test/v1",
@@ -379,7 +380,7 @@ def test_autonomous_production_refuses_to_start_without_required_models(tmp_path
 
     assert response.status_code == 400
     detail = response.json()["detail"]
-    for label in ("文本模型", "图片模型", "多模态模型", "配音模型"):
+    for label in ("文本模型", "图片模型", "图片尺寸", "多模态模型", "配音模型"):
         assert label in detail
 
 

@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     image_base_url: str = "https://api.openai.com"
     image_model: str = "gpt-image-2"
     image_api_key: str | None = None
+    # Exact 16:9 size(s) the image model accepts, e.g. "1920x1080" (first one is
+    # used for comic pages). Used when the model-settings page has no profile.
+    image_canvas_size: str = ""
     tts_model_enabled: bool = False
     tts_provider: str = "openai_compatible"
     tts_base_url: str = "https://api.openai.com"
