@@ -846,3 +846,33 @@ def test_planning_refresh_rebinds_media_nodes_from_current_chapter_records(tmp_p
     restarted = _runner(database_url, _FakeMediaProviders(fail_tts_once=False))
     assert restarted.get_task(submitted["task_id"]) is not None
     release_worker.set()
+
+
+def test_a_dropped_review_connection_retries_and_reuses_the_drawn_page(tmp_path, monkeypatch) -> None:
+    """Regression: a network drop during character review failed the page as
+    non-retryable, and every retry paid for a new image."""
+    from taletoon.multimodal.client import MultimodalError
+
+    monkeypatch.chdir(tmp_path)
+    database_url, series_id, _variant_id = _seed_automatic_fixture(tmp_path)
+    providers = _FakeMediaProviders(fail_tts_once=False)
+    passing_review = providers.reviewer
+    drops = {"left": 1}
+
+    def flaky_review(inputs):
+        if drops["left"]:
+            drops["left"] -= 1
+            raise MultimodalError("Multimodal request failed after 3 attempts: [Errno 54] Connection reset by peer")
+        return passing_review(inputs)
+
+    providers.reviewer = flaky_review
+    runner = _runner(database_url, providers)
+    submitted = runner.submit_fairy_tale_automatic_production(
+        scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 2}
+    )
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
+    events = runner.get_task_events(submitted["task_id"]) or []
+    drop = next(event for event in events if event["level"] == "error" and "Connection reset" in event["message"])
+    assert drop["details"]["category"] == "retryable_provider"
+    assert drops["left"] == 0
+    assert providers.image_calls == 1  # the retry reviewed the same drawn page

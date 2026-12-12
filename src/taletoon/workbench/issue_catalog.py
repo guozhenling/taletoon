@@ -226,6 +226,40 @@ def explain_failure(
             action=retry,
             settings_link=True,
         )
+    if (
+        "model_not_found" in lowered
+        or "not available for this group" in lowered
+        or "does not support image" in lowered
+        or (status == 404 and "model" in lowered)
+    ):
+        env_name = _env_for(f"{node_type or ''} {text}", node_type).replace("API_KEY", "MODEL")
+        model = _MODELS[env_name.replace("MODEL", "API_KEY")]
+        no_image = "does not support image" in lowered
+        return _issue(
+            "model_unavailable_name",
+            (f"{model[0]}的模型名不可用", f"{model[1]} name is not available"),
+            (
+                "服务商说这个模型不支持图片输入。"
+                if no_image
+                else "服务商说你的账号（或网关分组）不能使用这个模型名。",
+                "The provider says this model does not accept images."
+                if no_image
+                else "The provider says your account (or gateway group) cannot use this model.",
+            ),
+            [
+                _with_note(
+                    (
+                        f"在 .env 把 {env_name} 改成服务商后台列出的、你有权限使用的模型名"
+                        + ("（需要能看图的模型）。" if "MULTIMODAL" in env_name else "。"),
+                        f"Set {env_name} in .env to a model your provider lists for your account"
+                        + (" (one that reads images)." if "MULTIMODAL" in env_name else "."),
+                    )
+                ),
+                ("改好后继续。", "Then continue."),
+            ],
+            action=retry,
+            settings_link=True,
+        )
     if status == 429 or "rate limit" in lowered or "quota" in lowered or "too many requests" in lowered:
         return _issue(
             "model_rate_limit",

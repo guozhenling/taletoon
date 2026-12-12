@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
 from io import BytesIO
 import socket
 import urllib.error
@@ -37,7 +38,7 @@ from taletoon.picturebook.repositories import (
     list_picturebook_pages,
 )
 from taletoon.picturebook.schemas import AssetType, ImageGenerationSummary, PageStatus, ProjectStatus
-from taletoon.picturebook.storage import write_project_file
+from taletoon.picturebook.storage import get_project_dir, write_project_file
 from taletoon.picturebook.text_overlay import overlay_english_sentence, overlay_picturebook_subtitle
 from taletoon.workbench.types import ProgressCallback, null_progress
 
@@ -574,15 +575,25 @@ def generate_fairy_tale_page_image_node(
     # Reference metadata is durable before the provider waits, so concurrent
     # local production nodes do not retain SQLite's write lock across I/O.
     session.commit()
-    raw_image = _request_page_image(
-        provider or _default_image_provider_with_reference, prompt, reference_sheet_path, contract, image_settings
-    )
+    prefix = output_relative_dir.strip("/")
+    images_dir = f"{prefix}/images" if prefix else "images"
+    # A drawn page is kept until it passes review. If only the review failed
+    # (a dropped connection, a bad key), the retry reuses this exact image
+    # instead of paying for a new one; any change to the prompt, references
+    # or canvas size changes the key, so stale images are never reused.
+    draft_key = hashlib.sha256(f"{prompt}|{reference_hash}|{contract.requested_size}".encode()).hexdigest()[:16]
+    draft_relative = f"{images_dir}/drafts/page-{page.page_no:02d}-{draft_key}.png"
+    draft_path = get_project_dir(project_id) / draft_relative
+    raw_image = draft_path.read_bytes() if draft_path.is_file() else None
+    if raw_image is None or audit_raw_comic_image(raw_image, contract)["audit_status"] != "passed":
+        raw_image = _request_page_image(
+            provider or _default_image_provider_with_reference, prompt, reference_sheet_path, contract, image_settings
+        )
     raw_audit = audit_raw_comic_image(raw_image, contract)
     if raw_audit["audit_status"] != "passed":
         raise ComicImageContractError(str(raw_audit["audit_code"]))
+    write_project_file(project_id, draft_relative, raw_image)
     rendered = resize_comic_image_without_crop(raw_image, contract)
-    prefix = output_relative_dir.strip("/")
-    images_dir = f"{prefix}/images" if prefix else "images"
     raw_stored = write_project_file(project_id, f"{images_dir}/raw-page-{page.page_no:02d}.png", raw_image)
     image_stored = write_project_file(project_id, f"{images_dir}/page-{page.page_no:02d}.png", rendered)
     character_review: dict[str, object] | None = None

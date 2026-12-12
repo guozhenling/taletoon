@@ -25,26 +25,34 @@ class CharacterReviewer(Protocol):
     def analyze_content(self, inputs: MultimodalContentInput) -> Any: ...
 
 
+REVIEW_SHEET_WIDTH = 1024
+
+
 def _data_uri(payload: bytes) -> str:
-    return "data:image/png;base64," + base64.b64encode(payload).decode("ascii")
+    return "data:image/jpeg;base64," + base64.b64encode(payload).decode("ascii")
 
 
 def _review_sheet(image_path: str, references: list[dict[str, Any]]) -> bytes:
-    """Place the page and all reference sheets in one model-visible image."""
+    """Place the page and all reference sheets in one model-visible image.
+
+    Kept small on purpose: the sheet travels base64-encoded inside the JSON
+    request, and full-resolution PNGs (10+ MB) get connections dropped by
+    gateways. 1024 px wide JPEG is plenty to judge character identity.
+    """
     images = [Image.open(image_path).convert("RGB")]
     images.extend(Image.open(str(item["path"])).convert("RGB") for item in references)
-    width = max(image.width for image in images)
     resized = []
     for image in images:
-        image.thumbnail((width, 900), Image.Resampling.LANCZOS)
+        image.thumbnail((REVIEW_SHEET_WIDTH, 720), Image.Resampling.LANCZOS)
         resized.append(image)
+    width = max(image.width for image in resized)
     canvas = Image.new("RGB", (width, sum(image.height for image in resized)), "white")
     offset = 0
     for image in resized:
         canvas.paste(image, (0, offset))
         offset += image.height
     output = BytesIO()
-    canvas.save(output, format="PNG")
+    canvas.save(output, format="JPEG", quality=85)
     return output.getvalue()
 
 

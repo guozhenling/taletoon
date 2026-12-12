@@ -220,7 +220,22 @@ def _is_retryable_production_error(exc: Exception) -> bool:
                 return False
         return any(token in lowered for token in ("could not reach tts api", "timed out", "timeout"))
     if isinstance(exc, MultimodalError):
-        return "response was not valid json" in lowered
+        # Network drops, timeouts, rate limits and 5xx are transient; auth and bad requests are not.
+        provider_status = re.search(r"provider returned (\d{3})", lowered)
+        if provider_status:
+            code = int(provider_status.group(1))
+            return code == 429 or code >= 500
+        return any(
+            token in lowered
+            for token in (
+                "not valid json",
+                "request failed",
+                "connection reset",
+                "timed out",
+                "timeout",
+                "disconnected",
+            )
+        )
     return any(
         token in lowered
         for token in (

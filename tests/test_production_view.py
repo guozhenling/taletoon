@@ -218,6 +218,15 @@ def test_mimo_401_on_a_page_points_at_the_multimodal_key() -> None:
     assert "MULTIMODAL_API_KEY" in issue.steps[0] and issue.title.startswith("多模态模型")
 
 
+def test_model_not_available_points_at_the_model_name() -> None:
+    issue = explain_failure(
+        'Multimodal provider returned 404: {"error":{"code":"model_not_found","message":"Model \\"x\\" is not available for this group"}}',
+        node_type="comic_page_image",
+    )
+    assert issue.code == "model_unavailable_name"
+    assert "MULTIMODAL_MODEL" in issue.steps[0] and "看图" in issue.steps[0]
+
+
 def test_short_tasks_offer_retry_and_production_offers_continue() -> None:
     assert explain_failure("timed out", task_type="story_library_review").action == "retry"
     assert explain_failure("timed out", task_type="picturebook_production_job").action == "continue"

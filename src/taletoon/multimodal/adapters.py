@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import httpx
 
@@ -34,7 +35,9 @@ class MimoMultimodalClient:
         model: str,
         http_client: httpx.Client | None = None,
         timeout_seconds: float = 120.0,
+        retry_delay_scale: float = 1.0,
     ) -> None:
+        self.retry_delay_scale = retry_delay_scale
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
@@ -111,11 +114,21 @@ class MimoMultimodalClient:
             headers["api-key"] = self.api_key
         else:
             payload["max_tokens"] = 4096
-        try:
-            response = self.http_client.post(self._chat_completions_url(), headers=headers, json=payload)
-        except httpx.HTTPError as exc:
-            raise MultimodalError(f"Multimodal request failed: {exc}") from exc
-        return response
+        last_error: Exception | None = None
+        for attempt in range(3):  # transient network drops are retried here, before the node fails
+            try:
+                response = self.http_client.post(self._chat_completions_url(), headers=headers, json=payload)
+            except httpx.TransportError as exc:
+                last_error = exc
+                time.sleep(2 * (attempt + 1) * self.retry_delay_scale)
+                continue
+            except httpx.HTTPError as exc:
+                raise MultimodalError(f"Multimodal request failed: {exc}") from exc
+            if response.status_code in {429, 502, 503, 504} and attempt < 2:
+                time.sleep(2 * (attempt + 1) * self.retry_delay_scale)
+                continue
+            return response
+        raise MultimodalError(f"Multimodal request failed after 3 attempts: {last_error}") from last_error
 
     def _is_mimo_host(self) -> bool:
         return "xiaomimimo.com" in self.base_url.lower()

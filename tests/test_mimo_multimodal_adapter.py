@@ -323,3 +323,53 @@ def test_other_providers_get_a_bearer_key_and_max_tokens() -> None:
     assert "api-key" not in captured["headers"]
     assert captured["body"]["max_tokens"] == 4096 and "max_completion_tokens" not in captured["body"]
     assert "MiMo" not in captured["body"]["messages"][0]["content"]
+
+
+def test_a_dropped_connection_is_retried_before_failing() -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.RemoteProtocolError("Connection reset by peer")
+        return httpx.Response(503, text="busy") if calls["n"] == 2 else httpx.Response(401, json={"error": "bad key"})
+
+    client = MimoMultimodalClient(
+        base_url="https://gateway.example/v1",
+        api_key="sk",
+        model="m",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retry_delay_scale=0,
+    )
+    try:
+        client.analyze_content(MultimodalContentInput(platform="p", creator_id="c", content_id="x", title="t"))
+    except Exception as exc:  # noqa: BLE001
+        assert "returned 401" in str(exc)
+    assert calls["n"] == 3  # drop -> retry, 503 -> retry, 401 -> stop
+
+
+def test_multimodal_failures_are_classified_for_automatic_retry() -> None:
+    from taletoon.multimodal.client import MultimodalError
+    from taletoon.workbench.errors import _is_retryable_production_error
+
+    assert _is_retryable_production_error(
+        MultimodalError("Multimodal request failed after 3 attempts: Connection reset")
+    )
+    assert _is_retryable_production_error(MultimodalError("Multimodal provider returned 503: busy"))
+    assert not _is_retryable_production_error(MultimodalError("Multimodal provider returned 401: bad key"))
+
+
+def test_review_sheet_is_small_enough_to_send(tmp_path) -> None:
+    from PIL import Image
+
+    from taletoon.picturebook.comic_character_review import _review_sheet
+
+    paths = []
+    for index in range(5):
+        path = tmp_path / f"{index}.png"
+        Image.effect_noise((1920, 1080), 64).convert("RGB").save(path)
+        paths.append(path)
+    sheet = _review_sheet(str(paths[0]), [{"path": path} for path in paths[1:]])
+    image = Image.open(__import__("io").BytesIO(sheet))
+    assert image.format == "JPEG" and image.width <= 1024
+    assert len(sheet) < 2_500_000
