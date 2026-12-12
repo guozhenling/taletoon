@@ -137,6 +137,63 @@ def _is_mimo_chat_tts_config(base_url: str, model_name: str) -> bool:
     ) and "tts" in lowered_model
 
 
+GOOGLE_TTS_DEFAULT_BASE_URL = "https://texttospeech.googleapis.com"
+# Chirp 3: HD voices — the current generation, available for en-US and cmn-CN.
+GOOGLE_DEFAULT_VOICES = {"en": "en-US-Chirp3-HD-Kore", "zh": "cmn-CN-Chirp3-HD-Aoede"}
+
+
+def _is_google_tts_config(provider: str, base_url: str) -> bool:
+    return provider.lower() in {"google", "google_cloud", "google_cloud_tts"} or (
+        "texttospeech.googleapis.com" in base_url.lower()
+    )
+
+
+def _google_voice(voice: str, text: str) -> tuple[str, str]:
+    """(language_code, voice_name); a non-Google voice falls back by the text's language."""
+    parts = voice.split("-")
+    if len(parts) >= 3 and len(parts[0]) in (2, 3) and len(parts[1]) == 2:
+        return f"{parts[0]}-{parts[1]}", voice
+    is_chinese = any("\u4e00" <= char <= "\u9fff" for char in text)
+    name = GOOGLE_DEFAULT_VOICES["zh" if is_chinese else "en"]
+    return "-".join(name.split("-")[:2]), name
+
+
+def _call_google_tts(text: str, voice: str, speed: float, config) -> AudioBytesResult:
+    """Cloud Text-to-Speech ``text:synthesize`` with an API key; returns WAV (LINEAR16)."""
+    language_code, voice_name = _google_voice(voice, text)
+    payload = {
+        "input": {"text": text},
+        "voice": {"languageCode": language_code, "name": voice_name},
+        "audioConfig": {
+            "audioEncoding": "LINEAR16",
+            "sampleRateHertz": 24000,
+            "speakingRate": min(4.0, max(0.25, float(speed or 1.0))),
+        },
+    }
+    base_url = (config.base_url or "").rstrip("/")
+    if "googleapis.com" not in base_url:  # e.g. the OpenAI default left in place
+        base_url = GOOGLE_TTS_DEFAULT_BASE_URL
+    url = base_url if base_url.endswith("text:synthesize") else f"{base_url.removesuffix('/v1')}/v1/text:synthesize"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"X-Goog-Api-Key": config.api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=120) as response:
+        body = response.read()
+    try:
+        audio_bytes = base64.b64decode(json.loads(body.decode("utf-8"))["audioContent"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise TtsGenerationError("Google TTS 返回格式异常：未找到 audioContent。") from exc
+    return AudioBytesResult(
+        audio_bytes=audio_bytes,
+        duration_ms=_infer_wav_duration_ms(audio_bytes) or max(1200, len(text) * 95),
+        mime_type="audio/wav",
+        extension=".wav",
+    )
+
+
 def _mimo_chat_completions_url(base_url: str) -> str:
     cleaned = base_url.rstrip("/")
     if cleaned.endswith("/chat/completions"):
@@ -249,6 +306,14 @@ def _default_tts_provider(
     config = resolve_provider_runtime_config("tts")
     if not config.api_key:
         raise TtsGenerationError("TTS 模型缺少 API Key，请在 .env 配置 TTS_API_KEY 或 OPENAI_API_KEY。")
+    if _is_google_tts_config(config.provider, config.base_url):
+        try:
+            return _call_google_tts(text, voice, speed, config)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            raise TtsGenerationError(f"HTTP {exc.code} from Google TTS: {body}") from exc
+        except urllib.error.URLError as exc:
+            raise TtsGenerationError(f"Could not reach Google TTS: {exc}") from exc
     if _is_mimo_chat_tts_config(config.base_url, config.model_name):
         try:
             return _call_mimo_chat_tts(text, voice, speed, config, narration_prompt)

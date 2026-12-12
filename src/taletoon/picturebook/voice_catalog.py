@@ -18,8 +18,8 @@ _PREVIEW_SAMPLES = {
     "en": "Once upon a time, a little adventure was about to begin.",
     "zh": "从前，有一段奇妙的小冒险即将开始。",
 }
-# Voice names belong to a TTS provider: MiMo's named voices, or OpenAI's
-# multilingual ones. The picker offers the set for the configured provider.
+# Voice names belong to a TTS provider: MiMo's named voices, OpenAI's
+# multilingual ones, or Google Cloud's Chirp 3: HD voices. The picker offers the set for the configured provider.
 _MIMO_VOICES = (
     {"voice_id": "chloe", "language": "en", "label": "Chloe", "provider_voice": "Chloe"},
     {"voice_id": "mia", "language": "en", "label": "Mia", "provider_voice": "Mia"},
@@ -40,7 +40,22 @@ _OPENAI_VOICES = (
     {"voice_id": "alloy", "language": "zh", "label": "Alloy（多语言）", "provider_voice": "alloy"},
     {"voice_id": "echo", "language": "zh", "label": "Echo（多语言）", "provider_voice": "echo"},
 )
-_ALL_VOICES = _MIMO_VOICES + _OPENAI_VOICES
+_GOOGLE_VOICES = tuple(
+    {
+        "voice_id": f"{locale}-Chirp3-HD-{name}",
+        "language": language,
+        "label": label,
+        "provider_voice": f"{locale}-Chirp3-HD-{name}",
+    }
+    for language, locale in (("en", "en-US"), ("zh", "cmn-CN"))
+    for name, label in (
+        ("Kore", "Kore（女声）"),
+        ("Aoede", "Aoede（女声）"),
+        ("Puck", "Puck（男声）"),
+        ("Charon", "Charon（男声）"),
+    )
+)
+_ALL_VOICES = _MIMO_VOICES + _OPENAI_VOICES + _GOOGLE_VOICES
 
 
 class VoicePreviewUnavailable(ValueError):
@@ -51,11 +66,13 @@ class VoicePreviewUnavailable(ValueError):
 
 
 def _active_voices() -> tuple[dict[str, str], ...]:
-    """Voices of the configured TTS provider (MiMo or OpenAI-compatible)."""
+    """Voices of the configured TTS provider (Google Cloud, MiMo or OpenAI-compatible)."""
     from taletoon.model_settings.service import resolve_provider_runtime_config
-    from taletoon.picturebook.tts_client import _is_mimo_chat_tts_config
+    from taletoon.picturebook.tts_client import _is_google_tts_config, _is_mimo_chat_tts_config
 
     config = resolve_provider_runtime_config("tts")
+    if _is_google_tts_config(config.provider, config.base_url):
+        return _GOOGLE_VOICES
     return _MIMO_VOICES if _is_mimo_chat_tts_config(config.base_url, config.model_name) else _OPENAI_VOICES
 
 

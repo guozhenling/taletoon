@@ -63,7 +63,7 @@ The workbench is server-rendered HTML that shares the *Workbench UI* design syst
 
 ## Tech
 
-Python 3.11+, FastAPI, SQLAlchemy 2 and Alembic, Pydantic v2, Pillow, and ffmpeg. Model providers are pluggable OpenAI-compatible endpoints for chat, image generation and TTS, plus a multimodal reviewer. The provider clients are injectable, so the whole pipeline runs in tests without any network access.
+Python 3.11+, FastAPI, SQLAlchemy 2 and Alembic, Pydantic v2, Pillow, and ffmpeg. Model providers are pluggable OpenAI-compatible endpoints for chat, image generation and TTS (Google Cloud Text-to-Speech is also supported natively), plus a multimodal reviewer. The provider clients are injectable, so the whole pipeline runs in tests without any network access.
 
 ## Quick start
 
