@@ -89,7 +89,9 @@ def test_mimo_adapter_posts_multimodal_parts_and_parses_json_result() -> None:
 
     assert captured["url"] == "https://api.xiaomimimo.com/v1/chat/completions"
     assert captured["headers"]["api-key"] == "secret"
+    assert captured["headers"]["authorization"] == "Bearer secret"
     body = captured["body"]
+    assert body["max_completion_tokens"] == 4096
     parts = body["messages"][1]["content"]
     assert body["model"] == "mimo-v2.5"
     assert parts[0]["type"] == "image_url"
@@ -287,3 +289,37 @@ def test_mimo_adapter_retries_once_when_response_is_invalid_json() -> None:
     retry_text = requests[1]["messages"][1]["content"][-1]["text"]
     assert "上一次响应不是合法 JSON" in retry_text
     assert result.cover_style["composition"] == "中心构图"
+
+
+def test_other_providers_get_a_bearer_key_and_max_tokens() -> None:
+    """A gateway or DeepSeek rejects MiMo's api-key header: send the standard Bearer scheme."""
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["headers"] = dict(request.headers)
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(401, json={"code": "API_KEY_REQUIRED"})
+
+    client = MimoMultimodalClient(
+        base_url="https://gateway.example/v1/chat/completions",
+        api_key="sk-test",
+        model="deepseek-v4.1-flash",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    try:
+        client.analyze_content(
+            MultimodalContentInput(
+                platform="p",
+                creator_id="c",
+                content_id="x",
+                title="t",
+                cover_url="data:image/png;base64,AA",
+                modalities=["image"],
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 - the 401 is the point; we inspect the request
+        assert "Multimodal provider returned 401" in str(exc)
+    assert captured["headers"]["authorization"] == "Bearer sk-test"
+    assert "api-key" not in captured["headers"]
+    assert captured["body"]["max_tokens"] == 4096 and "max_completion_tokens" not in captured["body"]
+    assert "MiMo" not in captured["body"]["messages"][0]["content"]

@@ -1,8 +1,11 @@
 """Provider adapters for the multimodal client.
 
-MiMo's OpenAI-compatible API uses ``/chat/completions`` with an ``api-key``
-header. Multimodal inputs are content parts: ``image_url`` for images,
-``video_url`` for videos, and ``input_audio`` for audio.
+The client speaks OpenAI-compatible ``/chat/completions`` with content parts:
+``image_url`` for images, ``video_url`` for videos, ``input_audio`` for audio.
+Every request carries ``Authorization: Bearer``, which gateways and most
+providers (DeepSeek, OpenAI, OpenRouter...) require. MiMo's own hosts also get
+its ``api-key`` header and ``max_completion_tokens``; elsewhere the standard
+``max_tokens`` is sent.
 """
 
 from __future__ import annotations
@@ -54,10 +57,10 @@ class MimoMultimodalClient:
                     media_fallback_reason=media_fallback_reason,
                 )
             else:
-                raise MultimodalError(f"Mimo provider returned {response.status_code}: {response.text[:500]}")
+                raise MultimodalError(f"Multimodal provider returned {response.status_code}: {response.text[:500]}")
 
         if response.status_code >= 400:
-            raise MultimodalError(f"Mimo provider returned {response.status_code}: {response.text[:500]}")
+            raise MultimodalError(f"Multimodal provider returned {response.status_code}: {response.text[:500]}")
 
         result_payload, raw = self._extract_result_payload_with_retry(
             response,
@@ -87,7 +90,7 @@ class MimoMultimodalClient:
             "messages": [
                 {
                     "role": "system",
-                    "content": ("你是 MiMo，是小米公司研发的 AI 智能助手。请严格输出 JSON，不要输出 Markdown。"),
+                    "content": ("你是多模态内容分析助手。请严格输出 JSON，不要输出 Markdown。"),
                 },
                 {
                     "role": "user",
@@ -99,19 +102,23 @@ class MimoMultimodalClient:
                     ),
                 },
             ],
-            "max_completion_tokens": 4096,
             "temperature": 0.2,
             "stream": False,
         }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        if self._is_mimo_host():
+            payload["max_completion_tokens"] = 4096
+            headers["api-key"] = self.api_key
+        else:
+            payload["max_tokens"] = 4096
         try:
-            response = self.http_client.post(
-                self._chat_completions_url(),
-                headers={"api-key": self.api_key, "Content-Type": "application/json"},
-                json=payload,
-            )
+            response = self.http_client.post(self._chat_completions_url(), headers=headers, json=payload)
         except httpx.HTTPError as exc:
-            raise MultimodalError(f"Mimo request failed: {exc}") from exc
+            raise MultimodalError(f"Multimodal request failed: {exc}") from exc
         return response
+
+    def _is_mimo_host(self) -> bool:
+        return "xiaomimimo.com" in self.base_url.lower()
 
     def _extract_result_payload_with_retry(
         self,
@@ -135,7 +142,7 @@ class MimoMultimodalClient:
             )
             if retry_response.status_code >= 400:
                 raise MultimodalError(
-                    f"Mimo provider returned {retry_response.status_code}: {retry_response.text[:500]}"
+                    f"Multimodal provider returned {retry_response.status_code}: {retry_response.text[:500]}"
                 ) from exc
             return self._extract_result_payload(retry_response)
 

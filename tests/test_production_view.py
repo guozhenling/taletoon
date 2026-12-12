@@ -205,6 +205,11 @@ def test_issue_catalog(message, kwargs, code) -> None:
     assert issue.code == code and issue.title and issue.steps
 
 
+def test_multimodal_401_on_a_page_points_at_the_multimodal_key() -> None:
+    issue = explain_failure("Multimodal provider returned 401: {}", node_type="comic_page_image")
+    assert issue.code == "model_auth" and "MULTIMODAL_API_KEY" in issue.steps[0]
+
+
 def test_mimo_401_on_a_page_points_at_the_multimodal_key() -> None:
     issue = explain_failure(
         'Mimo provider returned 401: {"error": {"message": "Invalid API Key"}}', node_type="comic_page_image"
