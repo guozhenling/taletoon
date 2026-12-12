@@ -23,7 +23,7 @@ def test_ui_submits_exactly_one_autonomous_json_request() -> None:
     assert "JSON.stringify(body)" in submit_handler
     assert "submissionInFlight" in submit_handler
     assert "button.disabled = true" in submit_handler
-    assert "showState('production')" in submit_handler
+    assert "/picturebooks/productions/" in submit_handler  # opens the production page
     assert "createProject" not in html
     assert "storyDraft" not in html
     assert "generateEpisodes" not in html

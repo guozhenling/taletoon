@@ -273,8 +273,16 @@ class LocalizedSegmentUpdateRequest(BaseModel):
     subtitle_text: str
 
 
+_SEEDED_DATABASES: set[str] = set()
+
+
 def _seed_sources(session) -> None:
+    """Seed the built-in catalog once per database per process, not on every request."""
+    key = str(session.get_bind().url)
+    if key in _SEEDED_DATABASES:
+        return
     seed_public_domain_catalog(session)
+    _SEEDED_DATABASES.add(key)
 
 
 def _resolve_production_source(session, source_id: str):
@@ -472,6 +480,18 @@ def retry_automatic_production(task_id: str, request: AutomaticRetryRequest) -> 
         raise _automatic_http_error(exc) from exc
 
 
+def _chapter_production_task_id(session, run_id: str) -> str | None:
+    """The newest production job for a chapter run, so the series page can open its production page."""
+    jobs = (
+        session.query(WorkbenchTask)
+        .filter(WorkbenchTask.task_type == "picturebook_production_job")
+        .order_by(WorkbenchTask.submitted_at.desc())
+        .limit(200)
+        .all()
+    )
+    return next((job.task_id for job in jobs if (job.input_payload or {}).get("chapter_run_id") == run_id), None)
+
+
 def _serialize_series_chapter(session, series_id: str, chapter, *, status: str | None = None) -> dict[str, Any]:
     run = get_chapter_run(session, series_id, chapter.chapter_key)
     target: ChapterContinueTarget | None = None
@@ -529,6 +549,7 @@ def _serialize_series_chapter(session, series_id: str, chapter, *, status: str |
         },
         "last_activity_at": run.updated_at.isoformat() if run is not None and run.updated_at else None,
         "run_id": run.run_id if run is not None else None,
+        "production_task_id": _chapter_production_task_id(session, run.run_id) if run is not None else None,
         "target_error": target_error,
         "target": target.to_event_payload() if target is not None else None,
     }

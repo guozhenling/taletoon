@@ -115,14 +115,35 @@ _BODY = """
 
 
 _ODYSSEY_BODY = """
-<section class="ft-panel ft-series-workbench" data-series-overview data-series-key="odyssey" hidden>
-  <header class="ft-series-header">
-    <div><p class="eyebrow">系列工作台</p><h2>《奥德赛》系列总览</h2><p class="ft-panel-intro">同一套系列视觉设定和角色参考图，支持从任一章节继续制作。</p></div>
-    <button type="button" class="btn" data-series-back>返回故事列表</button>
+<section class="pv ft-series-workbench" data-series-overview data-series-key="odyssey" hidden>
+  <header class="pv-head" data-i18n-skip>
+    <div>
+      <p class="crumbs"><button type="button" class="btn ghost sm" data-series-back style="padding:0;min-height:0;height:auto"></button> / <span data-sr-crumb></span></p>
+      <h1 data-sr-title></h1>
+      <p class="meta" data-sr-desc></p>
+    </div>
+    <div class="actions"><button type="button" class="btn primary" data-sr-make-rest hidden></button></div>
   </header>
-  <section class="ft-fixed-format" data-series-setting-strip><strong>系列设定</strong> · 古希腊史诗漫画 · 当前视觉版本：<span data-series-visual-version>读取中</span> · 核心角色：奥德修斯、佩涅洛佩、忒勒马科斯、雅典娜</section>
-  <div class="ft-series-toolbar"><label>章节状态<select data-series-status-filter><option value="">全部状态</option><option value="not_started">未开始</option><option value="project_setup">规划与项目准备</option><option value="planning">规划中</option><option value="waiting_character_review">等待角色审核</option><option value="waiting_storyboard_confirmation">等待分镜确认</option><option value="generating">生成中</option><option value="quality_review">质量复核中</option><option value="completed">已完成</option><option value="failed_action_required">失败待处理</option></select></label><p class="ft-status" data-series-status aria-live="polite"></p></div>
-  <div class="ft-series-chapters" data-series-chapters aria-live="polite">正在读取章节…</div>
+  <section class="pv-card" data-sr-summary data-i18n-skip>
+    <div style="padding:20px 24px;display:flex;flex-wrap:wrap;gap:16px 40px;align-items:center">
+      <div style="flex:1 1 320px;display:flex;flex-direction:column;gap:8px">
+        <p class="pv-k" data-sr-progress-k></p>
+        <div class="pv-mini" data-sr-segments style="gap:3px"></div>
+        <p style="margin:0;color:var(--ink-muted)" data-sr-progress></p>
+      </div>
+      <div data-sr-callout hidden style="flex:1 1 320px;display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border-radius:8px;background:var(--warning-soft);border:1px solid #f0d6b4"></div>
+    </div>
+    <div data-sr-cast style="padding:16px 24px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center"></div>
+  </section>
+  <section style="display:flex;flex-direction:column;gap:12px" data-i18n-skip>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <h2 style="margin:0;font:600 15px/22px var(--font-sans)" data-sr-chapters-title></h2>
+      <div class="tabs" role="group" data-sr-filters style="margin:0"></div>
+      <select data-series-status-filter hidden aria-hidden="true"><option value=""></option></select>
+    </div>
+    <p class="hint" data-series-status aria-live="polite"></p>
+    <div data-series-chapters aria-live="polite" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px"></div>
+  </section>
 </section>
 <section class="ft-panel ft-series-character-preparation" data-chapter-character-preparation hidden>
   <header><div><p class="eyebrow">章节角色准备</p><h2 data-character-preparation-title>补齐本章角色</h2><p class="ft-muted">这里只显示当前章节缺少的角色形态。审核完成后返回本章下一关。</p></div><button type="button" class="btn" data-character-preparation-back>返回章节</button></header>
@@ -130,18 +151,18 @@ _ODYSSEY_BODY = """
 </section>
 <section class="ft-panel ft-series-chapter-detail" data-chapter-detail hidden>
   <header><p class="eyebrow">章节详情</p><h2 data-chapter-detail-title></h2><p class="ft-muted" data-chapter-detail-status></p></header>
-  <section class="ft-auto-control-room" data-automatic-workbench aria-label="自动生产任务中心">
-    <div><p class="ft-auto-kicker">自动生产控制台</p><h3>一次启动，按章节自动完成</h3><p class="ft-muted">普通流程不需要逐个确认。任务会自动推进，遇到质量门禁或确定性错误时暂停并给出下一步。</p></div>
-    <div class="ft-auto-actions"><button type="button" class="btn primary" data-auto-chapter-start>自动制作本章</button><button type="button" class="btn" data-auto-series-start>自动制作全部章节</button><button type="button" class="btn" data-auto-pause hidden>暂停</button><button type="button" class="btn" data-auto-resume hidden>继续</button><button type="button" class="btn" data-auto-retry data-auto-retry-target="" hidden>从失败节点重试</button><button type="button" class="btn" data-auto-details>查看任务详情</button></div>
+  <section class="pv-card ft-auto-control-room" data-automatic-workbench aria-label="自动生产任务中心">
+    <header><div><h2>自动制作本章</h2><p>一次启动，自动推进；遇到问题会停下并说明怎么处理。</p></div></header>
+    <div style="padding:16px 24px;display:flex;flex-direction:column;gap:12px">
     <p class="ft-auto-status" data-auto-status aria-live="polite">尚未启动自动生产任务。</p>
-    <dl class="ft-auto-metrics"><div class="ft-auto-metric"><dt>任务 ID</dt><dd data-auto-task-id>未启动</dd></div><div class="ft-auto-metric"><dt>当前章节</dt><dd data-auto-current-chapter>未开始</dd></div><div class="ft-auto-metric"><dt>当前阶段</dt><dd data-auto-current-stage>等待启动</dd></div><div class="ft-auto-metric"><dt>总进度</dt><dd data-auto-progress>0 / 0</dd></div><div class="ft-auto-metric"><dt>并发数</dt><dd data-auto-concurrency>图片 2 · 配音 2</dd></div><div class="ft-auto-metric"><dt>重试数</dt><dd data-auto-retries>0</dd></div></dl>
-    <div class="ft-auto-grid"><section class="ft-auto-subpanel"><h4>失败原因与下一步</h4><p data-auto-failure>暂无失败原因。</p><p data-auto-next-action>下一步：等待任务启动。</p></section><section class="ft-auto-subpanel"><h4>阶段进度</h4><ol class="ft-auto-stage-list" data-auto-progress-stages><li>等待任务详情</li></ol></section></div>
-    <section class="ft-auto-subpanel"><h4>产物</h4><ul class="ft-auto-artifacts" data-auto-artifacts><li>任务完成后显示产物。</li></ul></section>
-    <section class="ft-auto-subpanel" data-auto-details-panel hidden><h4>任务事件与节点详情</h4><div data-auto-task-details>点击“查看任务详情”读取任务详情。</div></section>
+    <div data-auto-issue hidden data-i18n-skip></div>
+    <div class="ft-auto-actions"><button type="button" class="btn primary" data-auto-chapter-start>自动制作本章</button><button type="button" class="btn" data-auto-series-start>自动制作全部章节</button><button type="button" class="btn" data-auto-pause hidden>暂停</button><button type="button" class="btn" data-auto-resume hidden>继续</button><button type="button" class="btn" data-auto-retry data-auto-retry-target="" hidden>从失败节点重试</button><button type="button" class="btn" data-auto-details>查看任务详情</button></div>
+    </div>
+    <details class="pv-adjust"><summary>任务详情</summary><dl class="ft-auto-metrics"><div class="ft-auto-metric"><dt>任务 ID</dt><dd data-auto-task-id>未启动</dd></div><div class="ft-auto-metric"><dt>当前章节</dt><dd data-auto-current-chapter>未开始</dd></div><div class="ft-auto-metric"><dt>当前阶段</dt><dd data-auto-current-stage>等待启动</dd></div><div class="ft-auto-metric"><dt>总进度</dt><dd data-auto-progress>0 / 0</dd></div><div class="ft-auto-metric"><dt>并发数</dt><dd data-auto-concurrency>图片 2 · 配音 2</dd></div><div class="ft-auto-metric"><dt>重试数</dt><dd data-auto-retries>0</dd></div></dl><div class="ft-auto-grid"><section class="ft-auto-subpanel"><h4>失败原因与下一步</h4><p data-auto-failure>暂无失败原因。</p><p data-auto-next-action>下一步：等待任务启动。</p></section><section class="ft-auto-subpanel"><h4>阶段进度</h4><ol class="ft-auto-stage-list" data-auto-progress-stages><li>等待任务详情</li></ol></section></div><section class="ft-auto-subpanel"><h4>产物</h4><ul class="ft-auto-artifacts" data-auto-artifacts><li>任务完成后显示产物。</li></ul></section><section class="ft-auto-subpanel" data-auto-details-panel hidden><h4>任务事件与节点详情</h4><div data-auto-task-details>点击“查看任务详情”读取任务详情。</div></section></details>
   </section>
-  <div class="ft-tabs" role="tablist" aria-label="章节详情"><button type="button" class="btn" data-chapter-tab="progress" role="tab">制作进度</button><button type="button" class="btn" data-chapter-tab="storyboard" role="tab">分镜与角色</button><button type="button" class="btn" data-chapter-tab="deliveries" role="tab">交付物</button></div>
+  <div class="ft-tabs" role="tablist" aria-label="章节详情" style="margin-top:16px"><button type="button" class="btn" data-chapter-tab="progress" role="tab">制作进度</button><button type="button" class="btn" data-chapter-tab="storyboard" role="tab">分镜与角色</button><button type="button" class="btn" data-chapter-tab="deliveries" role="tab">交付物</button></div>
   <article data-chapter-panel="progress"><h3>制作进度</h3><p data-chapter-progress>尚未开始。</p></article>
-  <article data-chapter-panel="storyboard" hidden><h3>分镜与角色</h3><p data-chapter-storyboard>等待分镜数据。</p><details class="ft-diagnostic" data-diagnostic-actions><summary>诊断/人工修复（高级）</summary><div data-chapter-review-actions class="ft-actions" hidden><button type="button" class="btn primary" data-chapter-confirm-plan>确认本章故事与分镜计划</button><button type="button" class="btn" data-chapter-create-visual>创建角色设定板</button><button type="button" class="btn" data-chapter-generate-designs>生成角色三视图</button><button type="button" class="btn" data-chapter-approve-visual>确认角色视觉设定</button><button type="button" class="btn" data-chapter-create-pages>生成本章漫画页规划</button><button type="button" class="btn" data-chapter-approve-pages>确认全部漫画页</button><button type="button" class="btn primary" data-chapter-produce>生产本章</button></div></details><p class="ft-status" data-chapter-action-status aria-live="polite"></p><div data-chapter-visual-summary></div><div data-chapter-page-summary></div><div data-chapter-role-chips class="ft-resume-list"></div></article>
+  <article data-chapter-panel="storyboard" hidden><h3>分镜与角色</h3><p data-chapter-storyboard>等待分镜数据。</p><details class="ft-diagnostic" data-diagnostic-actions open><summary>下一步</summary><p class="hint" data-chapter-no-manual hidden>当前没有需要你手动完成的步骤。</p><div data-chapter-review-actions class="ft-actions" hidden><button type="button" class="btn primary" data-chapter-confirm-plan>确认本章故事与分镜计划</button><button type="button" class="btn" data-chapter-create-visual>创建角色设定板</button><button type="button" class="btn" data-chapter-generate-designs>生成角色三视图</button><button type="button" class="btn" data-chapter-approve-visual>确认角色视觉设定</button><button type="button" class="btn" data-chapter-create-pages>生成本章漫画页规划</button><button type="button" class="btn" data-chapter-approve-pages>确认全部漫画页</button><button type="button" class="btn primary" data-chapter-produce>生产本章</button></div></details><p class="ft-status" data-chapter-action-status aria-live="polite"></p><div data-chapter-visual-summary></div><div data-chapter-page-summary></div><div data-chapter-role-chips class="ft-resume-list"></div></article>
   <article data-chapter-panel="deliveries" hidden><h3>交付物</h3><div data-chapter-deliveries class="ft-output-grid"><p>暂无交付物。</p></div></article>
 </section>
 """
@@ -213,24 +234,108 @@ _ODYSSEY_JS = """
   };
   const stageTab = target => target && target.stage === 'delivery' ? 'deliveries' : target && ['storyboard', 'visual_setup'].includes(target.stage) ? 'storyboard' : target && target.stage === 'character_preparation' ? 'progress' : 'progress';
   const actionPriority = { failed_action_required: 0, project_setup: 1, planning: 2, visual_setup: 3, waiting_character_review: 4, waiting_storyboard_confirmation: 5, generating: 6, quality_review: 7, not_started: 8, completed: 9 };
-  function showSeries(show) { $('[data-series-overview]').hidden = !show; document.querySelectorAll('[data-state]').forEach(panel => { if (show) panel.hidden = true; }); }
+  function showSeries(show) { const top = document.querySelector('.top-context'); if (top) top.hidden = show; $('[data-series-overview]').hidden = !show; document.querySelectorAll('[data-state]').forEach(panel => { if (show) panel.hidden = true; }); }
   function renderRoleChips(roles) { return (roles || []).map(role => '<span class="status-chip">' + esc(role.character_id || role.name_zh || role) + (role.form_key ? ' · ' + esc(role.form_key) : '') + '</span>').join('') || '<span class="ft-muted">暂无角色记录</span>'; }
   function defaultTab(chapter) { if (chapter.status === 'completed') return 'deliveries'; if (chapter.status === 'waiting_storyboard_confirmation') return 'storyboard'; return stageTab(chapter.target); }
+  const P = window.PV, L = P.L;
+  const SR_GROUP = { completed: 'done', generating: 'running', quality_review: 'running', project_setup: 'running', planning: 'running',
+    failed_action_required: 'attention', waiting_character_review: 'attention', waiting_storyboard_confirmation: 'attention', visual_setup: 'attention', not_started: 'new' };
+  const SR_STATE = { done: 'done', running: 'running', attention: 'attention', new: '' };
+  const SR_TEXT = {
+    completed: [['双语视频和字幕已就绪。', 'Both videos and subtitles are ready.'], ['查看与下载', 'Watch & download']],
+    generating: [['正在制作，可打开查看进度。', 'In production; open it to follow along.'], ['打开', 'Open']],
+    quality_review: [['正在做最后的质量检查。', 'Running the final quality checks.'], ['打开', 'Open']],
+    project_setup: [['正在规划本章故事与项目。', 'Planning the chapter.'], ['打开', 'Open']],
+    planning: [['正在规划本章分镜。', 'Planning the storyboard.'], ['打开', 'Open']],
+    waiting_character_review: [['有角色设定图等你审核，审核后本章会继续。', 'A character sheet is waiting for your review.'], ['审核角色', 'Review characters']],
+    visual_setup: [['需要为本章准备角色设定图。', 'Character sheets need to be prepared.'], ['准备角色', 'Prepare characters']],
+    waiting_storyboard_confirmation: [['分镜已生成，等你确认。', 'The storyboard is ready for your check.'], ['确认分镜', 'Check storyboard']],
+    failed_action_required: [['制作停下了，需要你处理。', 'Production stopped and needs you.'], ['处理问题', 'Fix it']],
+    not_started: [['可以开始制作。', 'Ready to start.'], ['开始制作', 'Start chapter']],
+  };
+  state.filter = 'all';
+  [['[data-series-back]', '童话工作室', 'Fairy-tale studio'], ['[data-sr-crumb]', '奥德赛', 'The Odyssey'], ['[data-sr-title]', '奥德赛', 'The Odyssey'],
+   ['[data-sr-desc]', '12 章，同一套画风和角色。每章是一次独立制作，可单章开始，也可让剩余章节按顺序自动制作。', '12 chapters, one look and one cast. Start any chapter, or let the remaining ones run in order.'],
+   ['[data-sr-progress-k]', '系列进度', 'Series progress'], ['[data-sr-chapters-title]', '章节', 'Chapters']
+  ].forEach(row => { const el = $(row[0]); if (el) el.textContent = L(row[1], row[2]); });
+  function chapterNext(chapter) {
+    if (chapter.missing_forms && chapter.missing_forms.length && chapter.status !== 'completed') {
+      return [L('缺少 ' + chapter.missing_forms.length + ' 个角色造型，开始后会先生成设定图。', chapter.missing_forms.length + ' character look(s) missing; they are designed first.'), (SR_TEXT[chapter.status] || SR_TEXT.not_started)[1]];
+    }
+    const text = SR_TEXT[chapter.status] || [[chapter.status, chapter.status], ['打开', 'Open']];
+    return [L(text[0][0], text[0][1]), text[1]];
+  }
   function renderChapter(chapter) {
-    const tab = defaultTab(chapter);
-    return '<article class="ft-node" data-series-chapter="' + esc(chapter.chapter_key) + '"><header><div><strong>第 ' + esc(chapter.chapter_no) + ' 章 · ' + esc(window.localizedTitle(chapter.title_zh, chapter.title_en)) + '</strong><p>' + esc(statusLabels[chapter.status] || chapter.status) + ' · 最近活动：' + esc((window.formatRelativeTime && chapter.last_activity_at ? window.formatRelativeTime(chapter.last_activity_at) : '暂无')) + '</p></div><button type="button" class="btn primary" data-chapter-continue data-chapter-key="' + esc(chapter.chapter_key) + '">继续制作</button></header><p>所需角色 <span class="ft-resume-list">' + renderRoleChips(chapter.required_roles) + '</span> · 当前视觉版本：' + esc(chapter.current_visual_version_id || '未锁定') + '</p><p data-default-chapter-tab="' + tab + '">进入默认页签：' + (tab === 'deliveries' ? '交付物' : tab === 'storyboard' ? '分镜与角色' : '制作进度') + '</p></article>';
+    const group = SR_GROUP[chapter.status] || 'new';
+    const next = chapterNext(chapter);
+    const title = window.localizedTitle(chapter.title_zh, chapter.title_en);
+    const strip = { done: 'var(--success)', running: 'var(--info)', attention: 'var(--warning)', new: 'var(--border)' }[group];
+    const primary = group === 'attention';
+    const action = chapter.production_task_id && (group === 'done' || group === 'running' || chapter.status === 'failed_action_required')
+      ? '<a class="btn sm' + (primary ? ' primary' : '') + '" href="/picturebooks/productions/' + esc(chapter.production_task_id) + '/view">' + esc(L(next[1][0], next[1][1])) + '</a>'
+      : '<button type="button" class="btn sm' + (primary ? ' primary' : '') + '" data-chapter-continue data-chapter-key="' + esc(chapter.chapter_key) + '">' + esc(L(next[1][0], next[1][1])) + '</button>';
+    const badge = SR_STATE[group] ? P.badge(SR_STATE[group]) : '<span class="pv-badge">' + esc(L('未开始', 'Not started')) + '</span>';
+    return '<article class="pv-card" data-series-chapter="' + esc(chapter.chapter_key) + '" style="display:flex;flex-direction:column' + (primary ? ';border-color:#f0d6b4' : '') + '">' +
+      '<div style="height:4px;background:' + strip + '"></div>' +
+      '<div style="padding:14px 16px 16px;display:flex;flex-direction:column;gap:6px;flex:1">' +
+        '<span style="display:flex;justify-content:space-between;gap:8px;align-items:center">' + badge + '</span>' +
+        '<small style="color:var(--ink-subtle)">' + esc(L('第 ' + String(chapter.chapter_no).padStart(2, '0') + ' 章', 'Chapter ' + String(chapter.chapter_no).padStart(2, '0'))) + (chapter.last_activity_at ? ' · ' + esc(P.ago(chapter.last_activity_at)) : '') + '</small>' +
+        '<h3 style="margin:0;font:600 15px/22px var(--font-sans)">' + esc(title) + '</h3>' +
+        '<p style="margin:0;font-size:13px;line-height:20px;color:var(--ink-muted);flex:1">' + esc(next[0]) + '</p>' +
+        '<span style="margin-top:6px">' + action + '</span>' +
+      '</div></article>';
   }
   function renderOverview(data) {
-    state.chapters = [...(data.chapters || [])].sort((left, right) => (actionPriority[left.status] ?? 99) - (actionPriority[right.status] ?? 99) || String(right.last_activity_at || '').localeCompare(String(left.last_activity_at || '')) || Number(left.chapter_no || 0) - Number(right.chapter_no || 0));
-    $('[data-series-visual-version]').textContent = data.active_visual_version_id || '待创建';
-    $('[data-series-chapters]').innerHTML = state.chapters.map(renderChapter).join('') || '<p class="ft-muted">暂无符合条件的章节。</p>';
-    $('[data-series-chapters]').querySelectorAll('[data-chapter-continue]').forEach(button => button.addEventListener('click', () => continueChapter(button.dataset.chapterKey)));
+    state.allChapters = [...(data.chapters || [])].sort((a, b) => Number(a.chapter_no || 0) - Number(b.chapter_no || 0));
+    state.chapters = state.allChapters;
+    const counts = { done: 0, running: 0, attention: 0, new: 0 };
+    state.allChapters.forEach(c => { counts[SR_GROUP[c.status] || 'new'] += 1; });
+    $('[data-sr-segments]').innerHTML = state.allChapters.map(c => '<span data-status="' + ({ done: 'done', running: 'active', attention: 'attention', new: 'waiting' }[SR_GROUP[c.status] || 'new']) + '" style="height:8px"></span>').join('');
+    $('[data-sr-progress]').textContent = L('已完成 ' + counts.done + ' 章 · 制作中 ' + counts.running + ' 章 · 待处理 ' + counts.attention + ' 章 · 未开始 ' + counts.new + ' 章',
+      counts.done + ' done · ' + counts.running + ' in progress · ' + counts.attention + ' need you · ' + counts.new + ' not started');
+    const waiting = state.allChapters.find(c => SR_GROUP[c.status] === 'attention');
+    const callout = $('[data-sr-callout]'); callout.hidden = !waiting;
+    if (waiting) {
+      const next = chapterNext(waiting);
+      callout.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:2px"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v6M12 16.5v.5"></path></svg>' +
+        '<div style="display:flex;flex-direction:column;gap:6px"><span><strong>' + esc(L('第 ' + waiting.chapter_no + ' 章需要你处理。', 'Chapter ' + waiting.chapter_no + ' needs you.')) + '</strong> ' + esc(next[0]) + '</span>' +
+        '<span><button type="button" class="btn sm" data-chapter-continue data-chapter-key="' + esc(waiting.chapter_key) + '">' + esc(L(next[1][0], next[1][1])) + '</button></span></div>';
+    }
+    const rest = counts.new + counts.attention;
+    const make = $('[data-sr-make-rest]'); make.hidden = !rest || counts.running > 0;
+    make.textContent = L('自动制作剩余 ' + rest + ' 章', 'Make the remaining ' + rest + ' chapters');
+    const roles = {};
+    state.allChapters.forEach(c => (c.required_roles || []).forEach(r => { const id = r.character_id || r; roles[id] = roles[id] || { id: id, missing: false }; }));
+    state.allChapters.forEach(c => (c.missing_forms || []).forEach(m => { if (roles[m.character_id]) roles[m.character_id].missing = true; }));
+    const roleList = Object.values(roles).slice(0, 14);
+    const NAMES = { odysseus: '奥德修斯', penelope: '佩涅洛佩', telemachus: '忒勒马科斯', athena: '雅典娜', aeolus: '埃俄罗斯', laestrygonian: '巨人族', cyclops: '独眼巨人',
+      circe: '喀耳刻', teiresias: '忒瑞西阿斯', sirens: '塞壬', scylla: '斯库拉', helios: '赫利俄斯', calypso: '卡吕普索' };
+    const roleName = id => P.en ? String(id).replace(/(^|_)(\\w)/g, (m, sep, c) => (sep ? ' ' : '') + c.toUpperCase()) : (NAMES[id] || id);
+    $('[data-sr-cast]').innerHTML = '<p class="pv-k">' + esc(L('共用角色', 'Shared cast')) + '</p>' + (roleList.map(r => '<span style="display:flex;flex-direction:column;font-size:13px;line-height:18px"><strong style="font-weight:500;color:var(--ink)">' + esc(roleName(r.id)) + '</strong><small style="color:' + (r.missing ? 'var(--warning)' : 'var(--success)') + '">' + esc(r.missing ? L('有造型待准备', 'Looks to prepare') : L('已就绪', 'Ready')) + '</small></span>').join('') || '<small>' + esc(L('暂无角色记录', 'No characters yet')) + '</small>');
+    renderChapterGrid();
+  }
+  function renderChapterGrid() {
+    const items = [['all', '全部', 'All'], ['attention', '待处理', 'Needs you'], ['running', '制作中', 'In progress'], ['done', '已完成', 'Done']];
+    $('[data-sr-filters]').innerHTML = items.map(i => '<button type="button" class="tab" aria-selected="' + (state.filter === i[0]) + '" data-sr-filter="' + i[0] + '">' + esc(L(i[1], i[2])) + '</button>').join('');
+    const visible = (state.allChapters || []).filter(c => state.filter === 'all' || (SR_GROUP[c.status] || 'new') === state.filter);
+    $('[data-series-chapters]').innerHTML = visible.map(renderChapter).join('') || '<p class="pv-empty">' + esc(L('没有符合条件的章节。', 'No chapters match.')) + '</p>';
   }
   function loadSeriesOverview() {
-    const status = $('[data-series-status-filter]').value;
-    const query = status ? '?status=' + encodeURIComponent(status) : '';
-    api(seriesBase + '/' + encodeURIComponent(state.seriesId) + '/overview' + query).then(data => { renderOverview(data); restoreAutomaticTaskFromUrl(); }).catch(error => { $('[data-series-status]').textContent = formatApiError(error, '系列总览加载失败，请稍后重试。'); });
+    api(seriesBase + '/' + encodeURIComponent(state.seriesId) + '/overview').then(data => { renderOverview(data); restoreAutomaticTaskFromUrl(); }).catch(error => { $('[data-series-status]').textContent = formatApiError(error, '系列总览加载失败，请稍后重试。'); });
   }
+  $('[data-series-overview]').addEventListener('click', event => {
+    const filterButton = event.target.closest('[data-sr-filter]');
+    if (filterButton) { state.filter = filterButton.dataset.srFilter; renderChapterGrid(); return; }
+    const cont = event.target.closest('[data-chapter-continue]');
+    if (cont) continueChapter(cont.dataset.chapterKey);
+  });
+  $('[data-sr-make-rest]').addEventListener('click', event => {
+    const first = (state.allChapters || []).find(c => ['not_started', 'failed_action_required', 'waiting_character_review', 'waiting_storyboard_confirmation', 'visual_setup'].includes(c.status));
+    if (!first) return;
+    state.selected = first;
+    submitAutomaticProduction('full_series', event.currentTarget);
+    showChapterDetail(first, 'progress');
+  });
   function setSeriesStatus(message, kind) {
     const node = $('[data-series-status]');
     if (!node) return;
@@ -312,7 +417,18 @@ _ODYSSEY_JS = """
     const readableStatus = automaticStatusLabels[status] || '未知状态';
     const detailHost = $('[data-auto-task-details]'); detailHost.innerHTML = '<p>状态：' + esc(readableStatus) + ' · 节点 ' + nodes.length + ' · 事件 ' + events.length + '</p>' + eventMarkup + (nodes.length ? '<h4>节点详情</h4><ul class="ft-detail-list">' + nodes.map(node => '<li>' + esc(displayValue(node.node_key || node.node_id || '节点')) + ' · ' + esc(automaticStatusLabels[node.status] || '未知状态') + '</li>').join('') + '</ul>' : '');
     setAutomaticStatus('任务 ' + (task.task_id || state.automaticTaskId || '') + ' · ' + (automaticStageLabels[currentStage] || currentStage) + ' · ' + readableStatus, status === 'failed' ? 'error' : status === 'completed' || status === 'succeeded' ? 'success' : '');
+    renderAutomaticIssue(task);
     renderAutomaticControls(task);
+  }
+  function renderAutomaticIssue(task) {
+    const box = $('[data-auto-issue]'); if (!box) return;
+    const issue = task.issue; box.hidden = !issue;
+    if (!issue) { box.innerHTML = ''; return; }
+    const P = window.PV, L = P.L;
+    box.innerHTML = '<div style="padding:12px 16px;border-radius:8px;background:var(--warning-soft);border:1px solid #f0d6b4;display:flex;flex-direction:column;gap:6px">' +
+      '<strong>' + esc(P.issueTitle(issue)) + '</strong><span style="color:var(--ink-muted)">' + esc(L(issue.explanation, issue.explanation_en)) + '</span>' +
+      '<span style="font-size:13px">' + esc(L('怎么处理：', 'What to do: ') + P.issueSteps(issue).join(' ')) + '</span>' +
+      (issue.settings_link ? '<span><a href="/settings/models/view">' + esc(L('打开模型设置', 'Open model settings')) + '</a></span>' : '') + '</div>';
   }
   function renderAutomaticControls(task) {
     const status = task.status || task.persisted_status || 'queued'; const active = Boolean(state.automaticTaskId) && !automaticTerminalStatuses.includes(status);
@@ -380,6 +496,10 @@ _ODYSSEY_JS = """
     $('[data-chapter-create-pages]').disabled = !approved;
     $('[data-chapter-approve-pages]').disabled = !pagesReady || state.comicPages.every(item => item.status === 'confirmed');
     $('[data-chapter-produce]').disabled = !approved || !pagesReady || !state.comicPages.every(item => item.status === 'confirmed');
+    // Show only the steps that can be done now: the next one, not a wall of disabled buttons.
+    const buttons = Array.from(actions.querySelectorAll('button'));
+    buttons.forEach(button => { button.hidden = button.disabled; });
+    const none = $('[data-chapter-no-manual]'); if (none) none.hidden = buttons.some(button => !button.hidden);
   }
   function renderVisualSummary() {
     const node = $('[data-chapter-visual-summary]');
@@ -563,8 +683,7 @@ _ODYSSEY_JS = """
   $('[data-chapter-create-pages]').addEventListener('click', createComicPages);
   $('[data-chapter-approve-pages]').addEventListener('click', approveComicPages);
   $('[data-chapter-produce]').addEventListener('click', () => continueChapter(state.selected && state.selected.chapter_key));
-  $('[data-series-status-filter]').addEventListener('change', loadSeriesOverview);
-  $('[data-series-back]').addEventListener('click', () => { $('[data-series-overview]').hidden = true; document.querySelector('[data-state="select-source"]').hidden = false; });
+  $('[data-series-back]').addEventListener('click', () => { showSeries(false); const url = new URL(window.location.href); url.searchParams.delete('series'); history.replaceState({}, '', url); document.querySelector('[data-state="select-source"]').hidden = false; });
   $('[data-character-preparation-back]').addEventListener('click', () => { $('[data-chapter-character-preparation]').hidden = true; showSeries(true); loadSeriesOverview(); });
   if (new URLSearchParams(window.location.search).get('series') === 'odyssey') { showSeries(true); loadSeriesOverview(); }
 })();
@@ -741,7 +860,7 @@ _JS = """
       body.idempotency_key = 'fairy-tale-remake:' + state.source.source_id + ':' + crypto.randomUUID();
     }
     fetch(apiBase + '/fairy-tale-projects/autonomous-production', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(jsonResponse).then(task => {
-      state.projectId = task.project_id; state.taskId = task.task_id; showState('production'); setStatus('生产任务已提交：' + task.task_id, 'success'); renderProductionTask({ task_id: task.task_id, status: 'queued', progress_message: '正在准备自动生产节点。' }); pollProductionTask();
+      window.location.href = '/picturebooks/productions/' + encodeURIComponent(task.task_id) + '/view';
     }).catch(error => setStatus(formatApiError(error, '提交创作任务失败。'), 'error')).finally(() => { state.submissionInFlight = false; button.disabled = false; button.textContent = original; });
   }
 
@@ -887,13 +1006,9 @@ _JS = """
     renderTaskDetails(recoverableTask || tasks[0] || {}); renderRecoveryControls(recoverableTask || {});
   }
   function resumeLegacyProject(project) {
-    state.projectId = project.project_id; state.taskId = project.task_id || project.autonomous_task_id || null; showState('production');
-    if (state.taskId) {
-      setStatus('正在恢复自动生产任务：' + state.taskId, '');
-      renderProductionTask({ task_id: state.taskId, status: project.autonomous_task_status || 'queued', progress_message: '正在读取生产任务进度。' });
-      pollProductionTask();
-      return;
-    }
+    state.projectId = project.project_id; state.taskId = project.task_id || project.autonomous_task_id || null;
+    if (state.taskId) { window.location.href = '/picturebooks/productions/' + encodeURIComponent(state.taskId) + '/view'; return; }
+    showState('production');
     setStatus('正在以只读方式恢复旧项目《' + (project.title || '') + '》。', '');
     fetch(apiBase + '/fairy-tale-projects/' + encodeURIComponent(state.projectId) + '/production-status').then(jsonResponse).then(data => { renderLegacyProductionStatus(data); loadOutputVariants(); }).catch(error => setStatus(formatApiError(error, '恢复旧项目失败。'), 'error'));
   }

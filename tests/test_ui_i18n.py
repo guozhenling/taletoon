@@ -23,6 +23,7 @@ PAGES = [
     "/images/generate/view",
     "/settings/models/view",
     "/tasks/view",
+    "/picturebooks/productions/demo/view",
 ]
 
 _SKIP_TAGS = {"script", "style", "pre", "code", "textarea", "noscript"}

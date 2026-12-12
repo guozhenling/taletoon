@@ -634,7 +634,16 @@ class AutomaticProductionMixin:
             or automation.get("recovery_targets")
             or []
         )
+        from taletoon.workbench.issue_catalog import explain_failure
+
+        failure_text = str(task.get("error_message") or task.get("failure_message") or "")
+        issue = (
+            explain_failure(failure_text, task_type="picturebook_production_job").to_dict()
+            if failure_text and (status == "failed" or status.startswith("paused"))
+            else None
+        )
         return task | {
+            "issue": issue,
             "scope": payload.get("scope"),
             "story_version_id": payload.get("story_version_id"),
             "next_action": (

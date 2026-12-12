@@ -1,0 +1,331 @@
+"""Plain-language explanations for task failures.
+
+Every page that shows a failed or paused task asks one question: what went
+wrong, and what do I do now? The raw error (``image_canvas_profile_missing``,
+``HTTP 401 from Google TTS: ...``) answers neither. This module maps known
+failures to a short title, a cause in plain words, concrete fix steps and the
+one action that resumes the work. Unknown failures still get a useful generic
+answer, with the original message kept for the technical details.
+
+Rules are checked in order; the first match wins. Keep each rule small and add
+a test for it in ``tests/test_issue_catalog.py``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import re
+from typing import Any
+
+SETTINGS_URL = "/settings/models/view"
+
+# What the primary button does.
+ACTION_CONTINUE = "continue"  # retry the failed steps; finished steps are kept
+ACTION_RETRY = "retry"  # run the whole (short) task again
+ACTION_NONE = "none"
+
+
+Text = tuple[str, str]  # (Chinese, English)
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    title: str
+    explanation: str
+    steps: list[str] = field(default_factory=list)
+    action: str = ACTION_CONTINUE
+    action_label: str = "从中断处继续"
+    settings_link: bool = False
+    temporary: bool = False
+    title_en: str = ""
+    explanation_en: str = ""
+    steps_en: list[str] = field(default_factory=list)
+    action_label_en: str = "Continue from here"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _issue(
+    code: str,
+    title: Text,
+    explanation: Text,
+    steps: list[Text],
+    *,
+    action: tuple[str, Text] | None = None,
+    settings_link: bool = False,
+    temporary: bool = False,
+) -> Issue:
+    kind, label = action or (ACTION_CONTINUE, ("从中断处继续", "Continue from here"))
+    return Issue(
+        code=code,
+        title=title[0],
+        title_en=title[1],
+        explanation=explanation[0],
+        explanation_en=explanation[1],
+        steps=[step[0] for step in steps],
+        steps_en=[step[1] for step in steps],
+        action=kind,
+        action_label=label[0],
+        action_label_en=label[1],
+        settings_link=settings_link,
+        temporary=temporary,
+    )
+
+
+_ENV_NOTE: Text = ("改完 .env 不需要重启服务。", "No restart is needed after editing .env.")
+_CONTINUE = (ACTION_CONTINUE, ("从中断处继续", "Continue from here"))
+_RETRY = (ACTION_RETRY, ("重试", "Try again"))
+_MODELS = {
+    "TTS_API_KEY": ("配音模型", "The narration model"),
+    "MULTIMODAL_API_KEY": ("多模态模型", "The multimodal model"),
+    "IMAGE_API_KEY": ("图片模型", "The image model"),
+    "LLM_API_KEY": ("文本模型", "The text model"),
+}
+
+
+def _env_for(text: str) -> str:
+    lowered = text.lower()
+    if "tts" in lowered or "配音" in text or "texttospeech" in lowered:
+        return "TTS_API_KEY"
+    if "multimodal" in lowered or "多模态" in text or "审核不可用" in text:
+        return "MULTIMODAL_API_KEY"
+    if "image" in lowered or "图片" in text:
+        return "IMAGE_API_KEY"
+    return "LLM_API_KEY"
+
+
+def _with_note(step: Text) -> Text:
+    return (f"{step[0]}{_ENV_NOTE[0]}", f"{step[1]} {_ENV_NOTE[1]}")
+
+
+def _status_code(text: str, http_status: int | None) -> int | None:
+    if http_status:
+        return int(http_status)
+    match = re.search(r"\bHTTP (\d{3})\b|\b(\d{3}) (?:Unauthorized|Forbidden|Too Many Requests)", text)
+    if match:
+        return int(match.group(1) or match.group(2))
+    return None
+
+
+def explain_failure(
+    message: str | None,
+    *,
+    node_type: str | None = None,
+    category: str | None = None,
+    http_status: int | None = None,
+    task_type: str | None = None,
+) -> Issue:
+    """Map a raw failure to an ``Issue`` a person can act on."""
+    text = str(message or "").strip()
+    lowered = text.lower()
+    retry = _RETRY if task_type and task_type != "picturebook_production_job" else _CONTINUE
+    status = _status_code(text, http_status)
+    clipped = _clip(text)
+
+    if "image_canvas_profile_missing" in text:
+        return _issue(
+            "image_canvas_missing",
+            ("还没有设置图片尺寸", "The image size is not set"),
+            (
+                "漫画页需要按图片模型支持的精确 16:9 尺寸出图，目前没有设置。",
+                "Comic pages are drawn at an exact 16:9 size your image model supports, and none is set.",
+            ),
+            [
+                _with_note(
+                    (
+                        "在 .env 加一行 IMAGE_CANVAS_SIZE=1920x1080（换成你的图片模型支持的 16:9 尺寸）。",
+                        "Add IMAGE_CANVAS_SIZE=1920x1080 to .env (a 16:9 size your image model supports).",
+                    )
+                )
+            ],
+            settings_link=True,
+        )
+    if "unknown odyssey chapter" in lowered:
+        return _issue(
+            "known_bug_fixed",
+            ("频道片头没能生成", "The channel intro could not be made"),
+            (
+                "片头步骤把这个故事当成了《奥德赛》的一章，没找到对应章节。这是程序问题，不是你的配置有误，新版本已修复。",
+                "The intro step treated this story as a chapter of The Odyssey. This was a TaleToon bug, not your settings, and it is fixed.",
+            ),
+            [
+                (
+                    "在项目目录运行 git pull，然后重启 ./run-web.sh。",
+                    "Run git pull in the project folder, then restart ./run-web.sh.",
+                )
+            ],
+        )
+    if ("api_key" in lowered or "api key" in lowered or "密钥" in text) and (
+        "未配置" in text or "缺少" in text or "missing" in lowered or "not set" in lowered
+    ):
+        env_name = _env_for(text)
+        model = _MODELS[env_name]
+        return _issue(
+            "model_key_missing",
+            (f"{model[0]}还没有配置密钥", f"{model[1]} has no API key"),
+            (f"调用{model[0]}需要 API Key，但当前没有读到。", f"{model[1]} needs an API key and none was found."),
+            [
+                _with_note((f"在项目根目录的 .env 设置 {env_name}。", f"Set {env_name} in the project's .env.")),
+                ("回到这里继续。", "Come back here and continue."),
+            ],
+            action=retry,
+            settings_link=True,
+        )
+    if "审核不可用" in text or ("multimodal" in lowered and "not configured" in lowered):
+        return _issue(
+            "multimodal_missing",
+            ("多模态模型没有配置", "The multimodal model is not set up"),
+            (
+                "每一页漫画画好后都要用多模态模型核对角色是否一致，目前它不可用。",
+                "Every drawn page is checked against the character sheets by the multimodal model, which is not available.",
+            ),
+            [
+                _with_note(
+                    (
+                        "在 .env 设置 MULTIMODAL_ENABLED=true、MULTIMODAL_BASE_URL 和 MULTIMODAL_API_KEY。",
+                        "Set MULTIMODAL_ENABLED=true, MULTIMODAL_BASE_URL and MULTIMODAL_API_KEY in .env.",
+                    )
+                )
+            ],
+            settings_link=True,
+        )
+    if (
+        status in {401, 403}
+        or "api key not valid" in lowered
+        or "unauthorized" in lowered
+        or "permission denied" in lowered
+    ):
+        env_name = _env_for(f"{node_type or ''} {text}")
+        model = _MODELS[env_name]
+        return _issue(
+            "model_auth",
+            (f"{model[0]}拒绝了请求", f"{model[1]} refused the request"),
+            (
+                f"{model[0]}的服务商返回了「无权限」：密钥可能填错、已失效，或没有开通对应接口。",
+                f"{model[1]}'s provider said the key is not allowed: it may be wrong, expired, or the API is not enabled.",
+            ),
+            [
+                _with_note(
+                    (
+                        f"检查 .env 里的 {env_name} 是否正确、对应 API 是否已启用。",
+                        f"Check {env_name} in .env and that the API is enabled.",
+                    )
+                ),
+                ("改好后继续。", "Then continue."),
+            ],
+            action=retry,
+            settings_link=True,
+        )
+    if status == 429 or "rate limit" in lowered or "quota" in lowered or "too many requests" in lowered:
+        return _issue(
+            "model_rate_limit",
+            ("模型服务暂时限流", "The model service is rate-limiting"),
+            ("请求太多或额度用完了，服务商暂时拒绝了请求。", "Too many requests, or the quota is used up."),
+            [
+                (
+                    "等几分钟再继续；如果反复出现，检查账户额度。",
+                    "Wait a few minutes and continue; if it keeps happening, check your quota.",
+                )
+            ],
+            action=retry,
+            temporary=True,
+        )
+    if "timed out" in lowered or "timeout" in lowered or "超时" in text:
+        return _issue(
+            "model_timeout",
+            ("模型响应超时", "The model did not answer in time"),
+            (
+                "模型服务在规定时间内没有返回结果，通常是服务繁忙或网络不稳定。",
+                "The model service did not reply in time, usually because it was busy or the network was slow.",
+            ),
+            [
+                (
+                    "直接重试一般就能成功；反复出现请检查模型服务或网络。",
+                    "Trying again usually works; if it keeps happening, check the service or network.",
+                )
+            ],
+            action=retry,
+            temporary=True,
+        )
+    if (status and status >= 500) or "bad gateway" in lowered or "service unavailable" in lowered:
+        return _issue(
+            "model_unavailable",
+            ("模型服务暂时不可用", "The model service is down for now"),
+            (
+                "服务商那边出了问题（5xx 错误），不是你的配置导致的。",
+                "The provider had an error (5xx). It is not caused by your settings.",
+            ),
+            [("稍后继续即可。", "Continue a little later.")],
+            action=retry,
+            temporary=True,
+        )
+    if "could not reach" in lowered or "connection" in lowered or "name or service not known" in lowered:
+        return _issue(
+            "network",
+            ("连不上模型服务", "Could not reach the model service"),
+            (
+                "网络请求没有到达服务商，可能是网络、代理或地址填错。",
+                "The request did not reach the provider: check the network, proxy or address.",
+            ),
+            [
+                (
+                    "检查网络和 .env 里的服务地址（BASE_URL），然后继续。",
+                    "Check the network and the BASE_URL values in .env, then continue.",
+                )
+            ],
+            action=retry,
+            settings_link=True,
+        )
+    if "ffmpeg" in lowered or "ffprobe" in lowered:
+        return _issue(
+            "ffmpeg_missing",
+            ("本机缺少视频处理工具", "The video tool is missing"),
+            ("合成视频需要 ffmpeg，但没有找到。", "Rendering video needs ffmpeg, which was not found."),
+            [
+                (
+                    "安装 ffmpeg（macOS：brew install ffmpeg），然后继续。",
+                    "Install ffmpeg (macOS: brew install ffmpeg), then continue.",
+                )
+            ],
+        )
+    if category == "quality" or "质检" in text or "quality" in lowered:
+        return _issue(
+            "quality_gate",
+            ("质量检查没有通过", "A quality check did not pass"),
+            (f"系统检查发现问题：{clipped}", f"The check reported: {clipped}"),
+            [
+                (
+                    "继续时会重新生成没通过的部分；反复失败时可以调整创作设定。",
+                    "Continuing regenerates what failed; if it keeps failing, adjust the setup.",
+                )
+            ],
+        )
+    return _issue(
+        "unknown",
+        ("这一步没能完成", "This step did not finish"),
+        (f"系统返回：{clipped or '没有更多信息'}", f"The system said: {clipped or 'no details'}"),
+        [
+            (
+                "先试一次继续；如果同样的错误再次出现，把技术详情发给维护者。",
+                "Try once more; if the same error comes back, send the technical details to the maintainer.",
+            )
+        ],
+        action=retry,
+    )
+
+
+def _clip(text: str, limit: int = 160) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+__all__ = [
+    "ACTION_CONTINUE",
+    "ACTION_NONE",
+    "ACTION_RETRY",
+    "Issue",
+    "SETTINGS_URL",
+    "explain_failure",
+]

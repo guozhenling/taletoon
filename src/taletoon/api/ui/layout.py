@@ -16,6 +16,7 @@ from json import dumps
 from taletoon.api.ui.i18n import I18N_HEAD_JS, I18N_JS, i18n_bootstrap_json
 from taletoon.api.ui.labels import STAGE_LABELS, TASK_STATUS_LABELS, TASK_TYPE_LABELS
 from taletoon.api.ui.nav import APP_NAME, render_side_nav, render_top_context
+from taletoon.api.ui.production_ui import PRODUCTION_CSS, PRODUCTION_UI_JS
 from taletoon.api.ui.scripts import WORKBENCH_JS
 from taletoon.api.ui.styles import FONT_LINKS, WORKBENCH_CSS
 from taletoon.api.ui.task_drawer import render_task_drawer
@@ -46,8 +47,9 @@ def render_app_shell(
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{escape(title)} · {APP_NAME}</title>
     <script>{I18N_HEAD_JS}</script>
+    <script>{PRODUCTION_UI_JS}</script>
     {FONT_LINKS}
-    <style>{WORKBENCH_CSS}</style>
+    <style>{WORKBENCH_CSS}{PRODUCTION_CSS}</style>
   </head>
   <body>
     <div class="app-shell" data-shell="workbench">

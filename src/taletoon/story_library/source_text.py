@@ -14,6 +14,7 @@ production. It runs on seeded editions and on user-provided full text.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import re
 
 _START = re.compile(r"^\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG EBOOK.*$", re.IGNORECASE | re.MULTILINE)
@@ -106,10 +107,16 @@ def book_sections(text: str) -> list[BookSection]:
     return sections
 
 
+@lru_cache(maxsize=16)
+def _cached_sections(text: str) -> tuple[BookSection, ...]:
+    # A book holds many seeded stories; parse it once, not once per story.
+    return tuple(book_sections(text))
+
+
 def extract_story(text: str, title: str) -> str:
     """The body of one story, located by its title in the book's table of contents."""
     wanted = title_key(title)
-    for section in book_sections(text):
+    for section in _cached_sections(text):
         key = title_key(section.title)
         if key == wanted or key.startswith(wanted) or wanted.startswith(key):
             if len(section.body) < 200:

@@ -235,7 +235,7 @@ def test_odyssey_workbench_renders_bounded_automatic_task_events() -> None:
 
 def test_odyssey_chapter_detail_keeps_review_actions_inside_series_workbench() -> None:
     html = render_fairy_tale_comic_page({})
-    series_start = html.index('<section class="ft-panel ft-series-workbench"')
+    series_start = html.index('<section class="pv ft-series-workbench"')
     series_body = html[series_start:]
 
     assert "data-chapter-review-actions" in series_body

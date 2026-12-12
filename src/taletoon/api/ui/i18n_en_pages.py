@@ -707,4 +707,9 @@ PAGES_EN: dict[str, str] = {
     **IMAGE_GENERATION_EN,
     **FAIRY_TALE_EN,
     **PICTUREBOOKS_EN,
+    "一次启动，自动推进；遇到问题会停下并说明怎么处理。": "Start once and it runs on its own; if something goes wrong it stops and says what to do.",
+    "任务详情": "Task details",
+    "当前没有需要你手动完成的步骤。": "Nothing needs a manual step right now.",
+    "制作详情": "Production",
+    "故事校验已完成，可在故事库审核后入库": "Story review finished; approve it in the story library",
 }

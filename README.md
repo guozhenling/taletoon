@@ -52,6 +52,7 @@ LLM output is never trusted blindly:
 
 - **Source fidelity.** The plan carries a *fact contract* extracted from the source text, and every storyboard frame must cite the story beats it depicts.
 - **Character contracts.** Each frame declares which characters must appear and which must not. A multimodal model reviews the generated pages against the character reference sheets.
+- **One view model per production.** `picturebook/production_view.py` turns the node graph into what a person needs: a state, a one-line headline, seven stages, the single root-cause issue (steps blocked only by an upstream failure count as waiting), pages, files and a short activity feed. `workbench/issue_catalog.py` explains known failures in plain language with fix steps and one action. The production page, task center and series page render that payload and hold no status logic of their own.
 - **Text tracks.** Bilingual subtitle and narration tracks are validated before audio is synthesised. For example, the English track may contain no CJK characters and no merged words, and no frame may be left without a subtitle.
 
 ### Interface
