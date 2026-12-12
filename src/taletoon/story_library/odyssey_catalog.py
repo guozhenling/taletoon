@@ -156,6 +156,11 @@ ODYSSEY_CHAPTERS = (
 )
 
 
+def is_odyssey_chapter_key(key: str | None) -> bool:
+    """True for series chapter keys ("odyssey-NN"); ordinary story IDs are not chapters."""
+    return str(key or "").startswith("odyssey-")
+
+
 def get_odyssey_chapter(chapter_key: str) -> OdysseyChapter:
     for chapter in ODYSSEY_CHAPTERS:
         if chapter.chapter_key == chapter_key:

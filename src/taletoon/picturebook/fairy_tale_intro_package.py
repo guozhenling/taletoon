@@ -18,7 +18,7 @@ from taletoon.db.models import PicturebookAsset
 from taletoon.picturebook.repositories import create_picturebook_asset
 from taletoon.picturebook.schemas import AssetType, AudioBytesResult
 from taletoon.picturebook.storage import write_project_file
-from taletoon.story_library.odyssey_catalog import get_odyssey_chapter
+from taletoon.story_library.odyssey_catalog import get_odyssey_chapter, is_odyssey_chapter_key
 
 MAX_CHANNEL_INTRO_DURATION_MS = 9_000  # legacy compatibility; new packages are not capped
 CHANNEL_INTRO_MAX_INTERNAL_SILENCE_MS = 700
@@ -54,7 +54,7 @@ def build_channel_intro_text(
         raise IntroPackageError("频道片头缺少故事标题")
     summary = " ".join(str(story_summary or "").split())
     chapter_label = ""
-    if chapter_key:
+    if is_odyssey_chapter_key(chapter_key):
         chapter = get_odyssey_chapter(chapter_key)
         chapter_label = f"第{chapter.chapter_no:02d}章：{chapter.title_zh}"
         matching = [

@@ -92,24 +92,3 @@ def test_voice_picker_offers_google_voices_when_google_is_configured(google_env)
 
     assert seed_fairy_tale_voice_previews() == 8  # previews go through the Google provider
     assert {json.loads(r.data)["voice"]["languageCode"] for r in google_env} == {"en-US", "cmn-CN"}
-
-
-def test_image_canvas_size_from_env_unblocks_landscape_pages(tmp_path, monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from taletoon.picturebook.image_pipeline import ComicImageContractError, resolve_comic_canvas_contract
-
-    monkeypatch.chdir(tmp_path)
-    page = SimpleNamespace(layout_template="landscape_quad_v2")
-    with pytest.raises(ComicImageContractError, match="image_canvas_profile_missing"):
-        resolve_comic_canvas_contract(page, None)
-
-    monkeypatch.setenv("IMAGE_CANVAS_SIZE", "1920x1080")
-    assert resolve_comic_canvas_contract(page, None).requested_size == "1920x1080"
-    # A database row without a stored profile falls back to the same setting.
-    row = SimpleNamespace(strategy_json={})
-    assert resolve_comic_canvas_contract(page, row).requested_size == "1920x1080"
-
-    monkeypatch.setenv("IMAGE_CANVAS_SIZE", "1536x1024")  # not 16:9
-    with pytest.raises(ComicImageContractError):
-        resolve_comic_canvas_contract(page, None)

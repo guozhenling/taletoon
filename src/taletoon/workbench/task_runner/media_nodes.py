@@ -339,6 +339,7 @@ class MediaNodeHandlersMixin:
             _invoke_tts_provider,
             fairy_tale_narration_prompt,
         )
+        from taletoon.story_library.odyssey_catalog import is_odyssey_chapter_key
 
         episode_id = self._episode_id_from_node_context(str(context["node_type"]), str(context["node_key"]))
         if episode_id is None:
@@ -432,9 +433,11 @@ class MediaNodeHandlersMixin:
                 chapter_key = str(
                     variant_policy.get("chapter_key") or (adaptation.source_id if adaptation is not None else "") or ""
                 )
+                if not is_odyssey_chapter_key(chapter_key):
+                    chapter_key = ""  # a standalone story's own ID, not a series chapter
                 intro_text = build_channel_intro_text(
                     title,
-                    story_summary="" if chapter_key.startswith("odyssey-") else story_summary,
+                    story_summary="" if chapter_key else story_summary,
                     language=language,
                     chapter_key=chapter_key or None,
                     chapter_beats=list((adaptation.narrative_beats_json if adaptation is not None else []) or []),
