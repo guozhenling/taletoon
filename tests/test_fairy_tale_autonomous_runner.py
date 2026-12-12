@@ -1307,7 +1307,7 @@ def test_schedule_runnable_nodes_respects_snapshot_concurrency_limits_and_image_
     assert max_by_type["tts_segment"] == 1
 
 
-def _concurrency_probe(tmp_path, *, image_concurrency: int, tts_concurrency: int):
+def _concurrency_probe(tmp_path, *, image_concurrency: int, tts_concurrency: int, wait_for_peer: bool = False):
     database_url, runner = _create_runner(tmp_path)
     with session_scope(database_url) as session:
         project_id, variant_id = _seed_autonomous_story_fixture(
@@ -1321,13 +1321,21 @@ def _concurrency_probe(tmp_path, *, image_concurrency: int, tts_concurrency: int
     active = 0
     max_active = 0
     lock = threading.Lock()
+    overlapped = threading.Event()
 
     def slow_handler(**context):
         nonlocal active, max_active
         with lock:
             active += 1
             max_active = max(max_active, active)
-        time.sleep(0.15)  # stands in for minutes of waiting on a provider
+            if active > 1:
+                overlapped.set()
+        # Stands in for minutes of waiting on a provider. The parallel probe waits
+        # (bounded) for a second worker instead of guessing how slow the CI host is.
+        if wait_for_peer:
+            overlapped.wait(timeout=5)
+        else:
+            time.sleep(0.05)
         with lock:
             active -= 1
         return {"artifact_ids": [f"asset-{context['node_key']}"]}
@@ -1351,7 +1359,7 @@ def _concurrency_probe(tmp_path, *, image_concurrency: int, tts_concurrency: int
 def test_sqlite_runs_page_images_and_narration_in_parallel(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("IMAGE_CONCURRENCY", raising=False)
     monkeypatch.delenv("TTS_CONCURRENCY", raising=False)
-    max_active, statuses = _concurrency_probe(tmp_path, image_concurrency=2, tts_concurrency=2)
+    max_active, statuses = _concurrency_probe(tmp_path, image_concurrency=2, tts_concurrency=2, wait_for_peer=True)
     assert max_active > 1
     # One scheduling round runs what is ready; the rest waits on dependencies. Nothing may fail.
     assert "succeeded" in statuses and not {"retryable_failed", "blocked", "running"} & set(statuses)
