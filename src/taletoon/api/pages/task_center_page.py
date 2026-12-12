@@ -29,7 +29,7 @@ _JS = r"""
   var $ = function(sel){ return root.querySelector(sel); };
   var filter = new URLSearchParams(location.search).get('filter') || 'all';
   var focus = new URLSearchParams(location.search).get('task') || '';
-  var data = null, timer = null;
+  var data = null, timer = null, lastText = '';
   $('[data-tc-desc]').textContent = L('需要你处理的排在最前。每个任务都写明原因和下一步。', 'What needs you comes first. Every task says what happened and what to do next.');
 
   function filters() {
@@ -49,7 +49,7 @@ _JS = r"""
     else if (row.actions.retry && row.retry_url) action = '<button type="button" class="btn primary" data-retry="' + esc(row.retry_url) + '">' + esc(P.actionLabel(issue)) + '</button>';
     var steps = issue ? P.issueSteps(issue) : [];
     var where = row.stages && row.stages.length ? P.mini(row.stages) + '<small>' + esc(row.progress != null ? row.progress + '%' : '') + '</small>' : '';
-    return '<article class="pv-card" data-task-row="' + esc(row.task_id) + '"' + (attention ? ' style="border-color:#f0d6b4"' : '') + (row.task_id === focus ? ' data-focus' : '') + '>' +
+    return '<article class="pv-card" data-tc-row="' + esc(row.task_id) + '"' + (attention ? ' style="border-color:#f0d6b4"' : '') + (row.task_id === focus ? ' data-focus' : '') + '>' +
       '<div style="padding:16px 24px;display:flex;flex-wrap:wrap;gap:16px 24px;align-items:center">' +
         '<div style="flex:1 1 360px;min-width:0;display:flex;flex-direction:column;gap:4px">' +
           '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' + P.badge(row.state) + '<small style="color:var(--ink-subtle)">' + esc(L(row.kind_label, row.kind_label_en)) + ' · ' + esc(when(row)) + '</small></span>' +
@@ -92,7 +92,11 @@ _JS = r"""
   }
   function load() {
     fetch('/workbench/task-summaries').then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function(d){ data = d; $('[data-tc-error]').hidden = true; render(); })
+      .then(function(d){
+        // Re-render only on change: replacing the cards mid-click would swallow the click.
+        var text = JSON.stringify(d); if (text === lastText) return; lastText = text;
+        data = d; $('[data-tc-error]').hidden = true; render();
+      })
       .catch(function(e){ var box = $('[data-tc-error]'); box.hidden = false; box.textContent = L('读取任务失败：', 'Could not load tasks: ') + e.message; })
       .finally(function(){ clearTimeout(timer); timer = setTimeout(load, 5000); });
   }

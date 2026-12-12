@@ -205,6 +205,14 @@ def test_issue_catalog(message, kwargs, code) -> None:
     assert issue.code == code and issue.title and issue.steps
 
 
+def test_mimo_401_on_a_page_points_at_the_multimodal_key() -> None:
+    issue = explain_failure(
+        'Mimo provider returned 401: {"error": {"message": "Invalid API Key"}}', node_type="comic_page_image"
+    )
+    assert issue.code == "model_auth"
+    assert "MULTIMODAL_API_KEY" in issue.steps[0] and issue.title.startswith("多模态模型")
+
+
 def test_short_tasks_offer_retry_and_production_offers_continue() -> None:
     assert explain_failure("timed out", task_type="story_library_review").action == "retry"
     assert explain_failure("timed out", task_type="picturebook_production_job").action == "continue"
@@ -296,3 +304,14 @@ def test_routes(db, monkeypatch) -> None:
     page = client.get("/picturebooks/productions/job1/view")
     assert page.status_code == 200 and "data-production-page" in page.text
     assert client.get("/workbench/task-summaries").json()["counts"]["attention"] == 1
+
+
+def test_task_center_rows_do_not_use_the_shared_inspect_hooks() -> None:
+    """Regression: rows marked data-task-row were captured by the shared click
+    handler in ui/scripts.py, which cancels the click to open its drawer, so
+    the row's Open link did nothing."""
+    from taletoon.api.pages import task_center_page
+
+    own = task_center_page._BODY + task_center_page._JS
+    assert "data-task-row" not in own
+    assert "data-inspect-task" not in own

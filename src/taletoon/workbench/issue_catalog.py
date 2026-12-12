@@ -85,8 +85,11 @@ _MODELS = {
 }
 
 
-def _env_for(text: str) -> str:
+def _env_for(text: str, node_type: str | None = None) -> str:
     lowered = text.lower()
+    # Drawn pages and character sheets are checked by the multimodal reviewer (MiMo by default).
+    if "mimo" in lowered and node_type in {"comic_page_image", "character_design", "cover_generation"}:
+        return "MULTIMODAL_API_KEY"
     if "tts" in lowered or "配音" in text or "texttospeech" in lowered:
         return "TTS_API_KEY"
     if "multimodal" in lowered or "多模态" in text or "审核不可用" in text:
@@ -103,9 +106,13 @@ def _with_note(step: Text) -> Text:
 def _status_code(text: str, http_status: int | None) -> int | None:
     if http_status:
         return int(http_status)
-    match = re.search(r"\bHTTP (\d{3})\b|\b(\d{3}) (?:Unauthorized|Forbidden|Too Many Requests)", text)
+    match = re.search(
+        r"\bHTTP (\d{3})\b|\b(\d{3}) (?:Unauthorized|Forbidden|Too Many Requests)|(?:returned|status(?: code)?)[: ]+(\d{3})\b",
+        text,
+        re.I,
+    )
     if match:
-        return int(match.group(1) or match.group(2))
+        return int(match.group(1) or match.group(2) or match.group(3))
     return None
 
 
@@ -194,10 +201,11 @@ def explain_failure(
     if (
         status in {401, 403}
         or "api key not valid" in lowered
+        or "invalid api key" in lowered
         or "unauthorized" in lowered
         or "permission denied" in lowered
     ):
-        env_name = _env_for(f"{node_type or ''} {text}")
+        env_name = _env_for(f"{node_type or ''} {text}", node_type)
         model = _MODELS[env_name]
         return _issue(
             "model_auth",
