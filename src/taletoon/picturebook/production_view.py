@@ -413,6 +413,32 @@ def _setup(task: WorkbenchTask) -> list[dict[str, str]]:
     return rows
 
 
+def rejected_page_node(task: WorkbenchTask, nodes: list[PicturebookProductionNode]):
+    """(node, decision) for the page whose rejected drawing is waiting on a person, if any."""
+    from taletoon.picturebook.page_review_decisions import load_decision
+
+    project_id = str((task.input_payload or {}).get("project_id") or "")
+    if not project_id:
+        return None, None
+    for node in nodes:
+        if node.node_type == "comic_page_image" and _is_root_failure(node):
+            decision = load_decision(project_id, node.idempotency_key)
+            if decision is not None:
+                return node, decision
+    return None, None
+
+
+def _review_decision(task: WorkbenchTask, nodes: list[PicturebookProductionNode]) -> dict[str, Any] | None:
+    node, decision = rejected_page_node(task, nodes)
+    if node is None:
+        return None
+    return {
+        "node_id": node.id,
+        "image_url": f"/picturebooks/productions/{task.task_id}/pages/{node.id}/rejected-image",
+        "accepted": bool(decision.get("accepted")),
+    }
+
+
 def build_production_view(session, task_id: str, *, now: datetime | None = None, detail: bool = True) -> dict[str, Any]:
     """The production page's whole payload. ``detail=False`` skips pages, outputs and activity."""
     task = session.query(WorkbenchTask).filter_by(task_id=task_id).one_or_none()
@@ -425,6 +451,8 @@ def build_production_view(session, task_id: str, *, now: datetime | None = None,
         .all()
     )
     issue = _root_issue(task, nodes) if task.status not in {"succeeded", "cancelled"} else None
+    if issue and issue.get("code") == "character_review_rejected":
+        issue["review_decision"] = _review_decision(task, nodes)
     state = _state(task, issue)
     stages = _stage_rows(nodes, task_running=state == "running")
     view: dict[str, Any] = {

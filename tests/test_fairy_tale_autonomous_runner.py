@@ -1307,37 +1307,27 @@ def test_schedule_runnable_nodes_respects_snapshot_concurrency_limits_and_image_
     assert max_by_type["tts_segment"] == 1
 
 
-def test_schedule_runnable_nodes_serializes_sqlite_image_writes_even_when_snapshot_allows_parallelism(tmp_path) -> None:
+def _concurrency_probe(tmp_path, *, image_concurrency: int, tts_concurrency: int):
     database_url, runner = _create_runner(tmp_path)
     with session_scope(database_url) as session:
         project_id, variant_id = _seed_autonomous_story_fixture(
             session,
-            image_concurrency=2,
-            tts_concurrency=2,
+            image_concurrency=image_concurrency,
+            tts_concurrency=tts_concurrency,
         )
-        _create_production_job_task(
-            session,
-            task_id="job-1",
-            project_id=project_id,
-            variant_id=variant_id,
-        )
-        _seed_production_job_nodes(
-            session,
-            task_id="job-1",
-            project_id=project_id,
-            variant_id=variant_id,
-        )
+        _create_production_job_task(session, task_id="job-1", project_id=project_id, variant_id=variant_id)
+        _seed_production_job_nodes(session, task_id="job-1", project_id=project_id, variant_id=variant_id)
 
     active = 0
     max_active = 0
     lock = threading.Lock()
 
-    def image_handler(**context):
+    def slow_handler(**context):
         nonlocal active, max_active
         with lock:
             active += 1
             max_active = max(max_active, active)
-        time.sleep(0.05)
+        time.sleep(0.15)  # stands in for minutes of waiting on a provider
         with lock:
             active -= 1
         return {"artifact_ids": [f"asset-{context['node_key']}"]}
@@ -1345,13 +1335,34 @@ def test_schedule_runnable_nodes_serializes_sqlite_image_writes_even_when_snapsh
     runner._production_node_handlers = {
         "cover_generation": lambda **context: {"artifact_ids": [f"asset-{context['node_key']}"]},
         "channel_intro": lambda **context: {"artifact_ids": [f"asset-{context['node_key']}"]},
-        "comic_page_image": image_handler,
-        "tts_segment": image_handler,
+        "comic_page_image": slow_handler,
+        "tts_segment": slow_handler,
     }
-
     runner.schedule_runnable_nodes("job-1")
+    with session_scope(database_url) as session:
+        statuses = [
+            node.status
+            for node in session.query(PicturebookProductionNode).filter_by(parent_task_id="job-1").all()
+            if node.node_type in {"comic_page_image", "tts_segment"}
+        ]
+    return max_active, statuses
 
+
+def test_sqlite_runs_page_images_and_narration_in_parallel(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("IMAGE_CONCURRENCY", raising=False)
+    monkeypatch.delenv("TTS_CONCURRENCY", raising=False)
+    max_active, statuses = _concurrency_probe(tmp_path, image_concurrency=2, tts_concurrency=2)
+    assert max_active > 1
+    # One scheduling round runs what is ready; the rest waits on dependencies. Nothing may fail.
+    assert "succeeded" in statuses and not {"retryable_failed", "blocked", "running"} & set(statuses)
+
+
+def test_concurrency_one_restores_serial_production(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("IMAGE_CONCURRENCY", "1")
+    monkeypatch.setenv("TTS_CONCURRENCY", "1")
+    max_active, statuses = _concurrency_probe(tmp_path, image_concurrency=3, tts_concurrency=5)
     assert max_active == 1
+    assert "succeeded" in statuses and not {"retryable_failed", "blocked", "running"} & set(statuses)
 
 
 def test_resume_schedule_reexecutes_blocked_node_after_manual_remediation(tmp_path) -> None:

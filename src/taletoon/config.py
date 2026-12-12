@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     # Exact 16:9 size(s) the image model accepts, e.g. "1920x1080" (first one is
     # used for comic pages). Used when the model-settings page has no profile.
     image_canvas_size: str = ""
+    # How many page images / narration clips run at once. Empty: the
+    # delivery variant's setting (3 images, 5 clips). Lower it if your
+    # gateway rate-limits; 1 restores fully serial production.
+    image_concurrency: int | None = None
+    tts_concurrency: int | None = None
     tts_model_enabled: bool = False
     tts_provider: str = "openai_compatible"
     tts_base_url: str = "https://api.openai.com"

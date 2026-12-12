@@ -189,20 +189,25 @@ def explain_failure(
             "character_review_rejected",
             ("画出来的角色和设定图不一致", "A drawn character does not match the character sheet"),
             (
-                f"审核模型对比了这一页和角色设定图，{where_zh}不一致：{'；'.join(reasons) or '没有给出具体原因'}。系统已经自动按审核意见重画过一次，仍未通过。",
-                f"The reviewer compared the page with the character sheets and {where_en} did not match: {'; '.join(reasons) or 'no reason given'}. "
+                f"审核模型逐格对比了这一页和角色设定图，{where_zh}不一致：{'；'.join(reasons) or '没有给出具体原因'}。系统已经按审核意见自动重画过一次，仍未通过。",
+                f"The reviewer compared each panel with the character sheets and {where_en} did not match: {'; '.join(reasons) or 'no reason given'}. "
                 "It was already redrawn once with that feedback and still did not pass.",
             ),
             [
                 (
-                    "点继续会再重画这一页（会再产生图片费用），通常一两次就能通过。",
-                    "Continue redraws this page (another image charge); it usually passes within one or two tries.",
+                    "先看一眼下面这张图：如果你觉得没问题，点「这张可以，就用它」，不再花钱重画。",
+                    "Look at the drawing below: if it looks right to you, choose “Use this page” and nothing is redrawn.",
+                ),
+                (
+                    "确实画错了就点「重画这一页」（会再产生一次图片费用）。",
+                    "If it really is wrong, choose “Redraw this page” (another image charge).",
                 ),
                 (
                     "如果同一个角色反复不一致，检查该角色的设定图是否清楚，或换一个图片模型。",
                     "If the same character keeps failing, check that its character sheet is clear, or try another image model.",
                 ),
             ],
+            action=(ACTION_CONTINUE, ("重画这一页", "Redraw this page")),
         )
     if "审核不可用" in text or ("multimodal" in lowered and "not configured" in lowered):
         return _issue(

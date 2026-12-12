@@ -52,9 +52,14 @@ _BODY = """
       <div>
         <p class="pv-k" data-pv-k-fix></p>
         <ol data-pv-issue-steps></ol>
+        <figure data-pv-review hidden style="margin:0;display:flex;flex-direction:column;gap:6px">
+          <a data-pv-review-link target="_blank" rel="noopener"><img data-pv-review-img alt="" style="width:100%;border-radius:6px;border:1px solid var(--border)" /></a>
+          <figcaption class="hint" data-pv-review-caption></figcaption>
+        </figure>
         <p class="pv-keep" data-pv-keep></p>
         <div class="pv-issue-actions">
           <button type="button" class="btn primary" data-pv-continue></button>
+          <button type="button" class="btn" data-pv-accept-page hidden></button>
           <a class="btn" href="/settings/models/view" data-pv-settings hidden></a>
           <button type="button" class="btn ghost" data-pv-tech-toggle aria-expanded="false"></button>
         </div>
@@ -164,6 +169,15 @@ _JS = r"""
     var kept = (v.stages || []).filter(function(s){ return s.status === 'done'; }).length;
     $('[data-pv-keep]').textContent = kept ? L('已完成的 ' + kept + ' 个阶段会保留，不会重复收费。', 'The ' + kept + ' finished stages are kept and will not be paid for again.') : '';
     var cont = $('[data-pv-continue]'); cont.textContent = P.actionLabel(issue); cont.hidden = !v.actions.continue;
+    var decision = issue.review_decision, figure = $('[data-pv-review]'), accept = $('[data-pv-accept-page]');
+    figure.hidden = !decision; accept.hidden = !decision;
+    if (decision) {
+      $('[data-pv-review-img]').src = decision.image_url;
+      $('[data-pv-review-img]').alt = L('审核未通过的这一页', 'The page the review rejected');
+      $('[data-pv-review-link]').href = decision.image_url;
+      $('[data-pv-review-caption]').textContent = L('审核未通过的这一页（点开看大图）', 'The rejected page (open full size)');
+      accept.textContent = L('这张可以，就用它', 'Use this page');
+    }
     $('[data-pv-settings]').hidden = !issue.settings_link;
     var toggle = $('[data-pv-tech-toggle]');
     toggle.textContent = techOpen ? L('收起技术详情', 'Hide technical details') : L('技术详情', 'Technical details');
@@ -236,7 +250,11 @@ _JS = r"""
       .finally(function(){ if (button) button.disabled = false; schedule(); });
   }
 
-  $('[data-pv-continue]').addEventListener('click', function(e){ act('continue', e.currentTarget); });
+  $('[data-pv-continue]').addEventListener('click', function(e){
+    var decision = view && view.issue && view.issue.review_decision;
+    act(decision ? 'pages/redraw' : 'continue', e.currentTarget);
+  });
+  $('[data-pv-accept-page]').addEventListener('click', function(e){ act('pages/accept', e.currentTarget); });
   $('[data-pv-pause]').addEventListener('click', function(e){ act('pause', e.currentTarget); });
   $('[data-pv-cancel]').addEventListener('click', function(e){
     if (!cancelArmed) { cancelArmed = true; renderActions(view); setTimeout(function(){ cancelArmed = false; if (view) renderActions(view); }, 4000); return; }

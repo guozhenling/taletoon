@@ -218,6 +218,20 @@ class MimoMultimodalClient:
         media_fallback_reason: str | None = None,
         json_retry_reason: str | None = None,
     ) -> str:
+        if inputs.description.startswith("FAIRY_TALE_PANEL_REVIEW_V2:"):
+            return (
+                """审查童话漫画中的【一格】画面里的角色是否与角色设定图一致。
+图片最上方是待审的这一格画面（原始分辨率）；下方每张设定图左上角都写着 REFERENCE: 角色ID（名字）。
+对每个必需角色判断：
+- identity_issues（身份错误，会判不通过）：只包括 脸型或年龄、性别、肤色、发色或发型长短、体型、主服装的颜色或款式（例如裙子从蓝绿变成红色、长袍变成短衣）、标志性配饰或道具完全缺失或换成别的东西、物种不同、根本不是这个角色。
+- minor_differences（小差异，不会判不通过）：因为动作、姿势、视角、透视、运动、光线、阴影、遮挡、画面裁切造成的变化；布料褶皱、头纱或头巾的垂落方式和松紧、衣角飘动、花边细节、饰物大小位置的轻微变化、画风笔触差异。
+拿不准时归入 minor_differences。角色被部分遮挡但能认出时 present=true。
+严格输出 JSON，不要 Markdown：
+{"cover_style":{},"video_structure":{},"audio_style":{},"shot_storyboard":{},"creative_patterns":{"character_review":{"panel_no":1,"characters":[{"character_id":"c1","present":true,"identity_issues":[],"minor_differences":[]}],"wrong_character_ids":[]}}}
+wrong_character_ids 只填 forbidden_character_ids 中确实出现在画面里的角色。
+"""
+                + inputs.description
+            )
         if inputs.description.startswith("FAIRY_TALE_CHARACTER_REVIEW_V1:"):
             return (
                 """审查童话漫画页与角色参考图是否一致。输入是一张纵向拼接的联系表：最上方区域是待审漫画页，下方依次是角色参考图。

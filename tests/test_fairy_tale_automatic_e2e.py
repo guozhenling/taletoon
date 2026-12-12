@@ -944,3 +944,48 @@ def test_a_page_rejected_twice_stops_and_continue_draws_afresh(tmp_path, monkeyp
     assert drawn == 2  # one drawing plus one automatic redraw, then it stops
     drafts = list(Path(tmp_path).rglob("drafts/*.png"))
     assert drafts == []  # rejected drawings are not kept for reuse
+
+
+def test_accepting_a_rejected_page_uses_it_without_drawing_again(tmp_path, monkeypatch) -> None:
+    from taletoon.picturebook import page_review_decisions
+
+    monkeypatch.chdir(tmp_path)
+    database_url, series_id, _variant_id = _seed_automatic_fixture(tmp_path)
+    providers = _FakeMediaProviders(fail_tts_once=False)
+    providers.reviewer = lambda _inputs: _rejecting_review("头纱样式与参考图不一致")
+    runner = _runner(database_url, providers)
+    submitted = runner.submit_fairy_tale_automatic_production(
+        scope="chapter", series_id=series_id, chapter_key="odyssey-04", config={"retry_limit": 1}
+    )
+    assert runner.wait_for_completion(submitted["task_id"], timeout=60)
+    with session_scope(database_url) as session:
+        node = (
+            session.query(PicturebookProductionNode)
+            .filter_by(parent_task_id=submitted["task_id"], node_type="comic_page_image")
+            .one()
+        )
+        node_key, idempotency_key = node.node_key, node.idempotency_key
+    decision = page_review_decisions.load_decision("project-odyssey", idempotency_key)
+    assert decision is not None and decision["accepted"] is False
+    assert "头纱" in decision["failed_panels"][0]["reason"]
+    drawn = providers.image_calls
+
+    assert page_review_decisions.accept("project-odyssey", idempotency_key)
+    with session_scope(database_url) as session:
+        persisted = session.query(WorkbenchTask).filter_by(task_id=submitted["task_id"]).one()
+        targets = dict((persisted.result_payload or {}).get("automation_result") or {}).get("recovery_targets") or []
+    assert targets and node_key
+    restarted = _runner(database_url, providers)
+    restarted.retry_fairy_tale_automatic_production(submitted["task_id"], resume_target=targets[0]["node_id"])
+    assert restarted.wait_for_completion(submitted["task_id"], timeout=60)
+    assert restarted.get_task(submitted["task_id"])["persisted_status"] == "succeeded"
+    assert providers.image_calls == drawn  # nothing redrawn
+    assert page_review_decisions.load_decision("project-odyssey", idempotency_key) is None
+    with session_scope(database_url) as session:
+        image_asset = (
+            session.query(PicturebookAsset)
+            .filter_by(project_id="project-odyssey", asset_type="image")
+            .order_by(PicturebookAsset.id.desc())
+            .first()
+        )
+        assert (image_asset.asset_metadata or {}).get("character_review", {}).get("status") == "human_override"

@@ -157,12 +157,17 @@ class ProductionExecutionMixin:
             else:
                 serial_nodes.append(int(node["id"]))
 
-        # SQLite permits only one writer at a time. A separate image pool and
-        # TTS pool can still overlap writes even with WAL and busy_timeout, and
-        # a failed node may then fail again while recording its failure state.
-        # Keep provider calls outside transactions, but serialize the complete
-        # node execution batch for the local SQLite runtime.
-        if self._database_url.startswith("sqlite"):
+        # Page images and narration clips spend minutes waiting on providers
+        # and milliseconds writing, so they run in pools even on SQLite: nodes
+        # commit before calling a provider (no write lock held while waiting),
+        # WAL lets readers through, busy_timeout absorbs short write overlaps,
+        # and node outcomes are recorded with a locked-database retry.
+        from taletoon.config import Settings
+
+        settings = Settings()  # read fresh, so a .env change applies to the next batch
+        image_workers = max(1, int(settings.image_concurrency or snapshot.concurrency.image))
+        tts_workers = max(1, int(settings.tts_concurrency or snapshot.concurrency.tts))
+        if image_workers == 1 and tts_workers == 1:
             for node_id in [*serial_nodes, *image_nodes, *tts_nodes]:
                 try:
                     self._checkpoint_production_task(job_id, phase="before_schedule")
@@ -174,11 +179,11 @@ class ProductionExecutionMixin:
         futures = []
         with (
             ThreadPoolExecutor(
-                max_workers=snapshot.concurrency.image,
+                max_workers=image_workers,
                 thread_name_prefix=f"production-image-{job_id[:8]}",
             ) as image_pool,
             ThreadPoolExecutor(
-                max_workers=snapshot.concurrency.tts,
+                max_workers=tts_workers,
                 thread_name_prefix=f"production-tts-{job_id[:8]}",
             ) as tts_pool,
         ):
@@ -580,11 +585,20 @@ class ProductionExecutionMixin:
         *,
         execution_attempt: int,
     ) -> None:
-        from taletoon.db.models import PicturebookProductionNode
-        from taletoon.picturebook.production_repositories import mark_node_succeeded
 
         payload = result if isinstance(result, dict) else {}
         artifact_ids = list(payload.get("artifact_ids") or [])
+        _run_with_sqlite_lock_retry(
+            self._database_url,
+            lambda: self._persist_production_node_success(job_id, node_id, artifact_ids, execution_attempt),
+        )
+
+    def _persist_production_node_success(
+        self, job_id: str, node_id: int, artifact_ids: list[str], execution_attempt: int
+    ) -> None:
+        from taletoon.db.models import PicturebookProductionNode
+        from taletoon.picturebook.production_repositories import mark_node_succeeded
+
         with session_scope(self._database_url) as session:
             task = _get_task(session, job_id)
             node = session.get(PicturebookProductionNode, node_id)

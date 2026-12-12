@@ -8,12 +8,13 @@ retries the failed steps if there are any, otherwise resumes a paused run.
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from taletoon.config import Settings
 from taletoon.db.models import PicturebookProductionNode, WorkbenchTask
 from taletoon.db.session import session_scope
-from taletoon.picturebook.production_view import PRODUCTION_TASK_TYPE, build_production_view
+from taletoon.picturebook import page_review_decisions
+from taletoon.picturebook.production_view import PRODUCTION_TASK_TYPE, build_production_view, rejected_page_node
 from taletoon.workbench.runner import runner
 from taletoon.workbench.task_summaries import list_task_summaries
 
@@ -55,6 +56,42 @@ def continue_production(task_id: str) -> dict:
             runner.resume_picturebook_production_job(task_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _view(task_id)
+
+
+def _rejected_page(task_id: str):
+    with session_scope(Settings().database_url) as session:
+        task = session.query(WorkbenchTask).filter_by(task_id=task_id).one_or_none()
+        if task is None or task.task_type != PRODUCTION_TASK_TYPE:
+            raise HTTPException(status_code=404, detail="制作任务不存在")
+        nodes = session.query(PicturebookProductionNode).filter_by(parent_task_id=task_id).all()
+        node, decision = rejected_page_node(task, nodes)
+        if node is None:
+            raise HTTPException(status_code=409, detail="没有等待你决定的漫画页")
+        return str(task.input_payload.get("project_id")), node.id, node.idempotency_key, decision
+
+
+@router.get("/picturebooks/productions/{task_id}/pages/{node_id}/rejected-image", summary="审核未通过的那张漫画页")
+def rejected_page_image(task_id: str, node_id: int) -> FileResponse:
+    _project_id, found_id, _key, decision = _rejected_page(task_id)
+    if found_id != node_id:
+        raise HTTPException(status_code=404, detail="这张图已经不在了")
+    return FileResponse(decision["image_path"], media_type="image/png")
+
+
+@router.post("/picturebooks/productions/{task_id}/pages/accept", summary="这张可以：采用审核未通过的漫画页")
+def accept_rejected_page(task_id: str) -> dict:
+    project_id, _node_id, key, _decision = _rejected_page(task_id)
+    page_review_decisions.accept(project_id, key)
+    runner.retry_picturebook_production_job(task_id)
+    return _view(task_id)
+
+
+@router.post("/picturebooks/productions/{task_id}/pages/redraw", summary="重画审核未通过的漫画页")
+def redraw_rejected_page(task_id: str) -> dict:
+    project_id, _node_id, key, _decision = _rejected_page(task_id)
+    page_review_decisions.discard(project_id, key)
+    runner.retry_picturebook_production_job(task_id)
     return _view(task_id)
 
 

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
+from pathlib import Path
 import socket
 import urllib.error
 
@@ -587,11 +588,26 @@ def generate_fairy_tale_page_image_node(
     # references or canvas size changes the key. A page the reviewer rejects
     # is discarded and redrawn once with the reviewer's reasons added to the
     # prompt; if the redraw is rejected too, the node fails with those reasons.
+    from taletoon.picturebook import page_review_decisions
     from taletoon.picturebook.comic_character_review import CharacterReviewRejected
 
     character_review: dict[str, object] | None = None
     request_prompt = prompt
+    decision = page_review_decisions.load_decision(project_id, idempotency_key) if enforce_character_review else None
+    accepted_image = Path(decision["image_path"]).read_bytes() if decision and decision.get("accepted") else None
     for review_round in range(1 + PAGE_REVIEW_REDRAWS):
+        if accepted_image is not None:
+            # The person looked at the rejected drawing and accepted it.
+            raw_image = accepted_image
+            raw_audit = audit_raw_comic_image(raw_image, contract)
+            if raw_audit["audit_status"] != "passed":
+                raise ComicImageContractError(str(raw_audit["audit_code"]))
+            rendered = resize_comic_image_without_crop(raw_image, contract)
+            raw_stored = write_project_file(project_id, f"{images_dir}/raw-page-{page.page_no:02d}.png", raw_image)
+            image_stored = write_project_file(project_id, f"{images_dir}/page-{page.page_no:02d}.png", rendered)
+            character_review = {"status": "human_override", "panels": list(decision.get("failed_panels") or [])}
+            page_review_decisions.discard(project_id, idempotency_key)
+            break
         draft_key = hashlib.sha256(f"{request_prompt}|{reference_hash}|{contract.requested_size}".encode()).hexdigest()[
             :16
         ]
@@ -624,11 +640,14 @@ def generate_fairy_tale_page_image_node(
                 panel_contracts=resolve_page_character_contract(session, page)["panel_character_contracts"],
                 references=references,
                 reviewer=character_reviewer,
+                layout=page.layout_template,
             )
             break
         except CharacterReviewRejected as rejected:
             draft_path.unlink(missing_ok=True)  # never review a rejected drawing again
             if review_round >= PAGE_REVIEW_REDRAWS:
+                # Keep the last drawing so the person can accept it instead of paying for another.
+                page_review_decisions.record_rejection(project_id, idempotency_key, raw_image, rejected.failed_panels)
                 raise
             request_prompt = (
                 f"{prompt}\n\nCORRECTION — a reviewer rejected the previous drawing of this page. "

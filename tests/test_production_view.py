@@ -342,3 +342,42 @@ def test_rejected_character_review_is_explained_with_the_reviewers_reasons() -> 
     assert "第 4 格" in issue.explanation and "蓝绿色" in issue.explanation
     assert "panel 4" in issue.explanation_en
     assert issue.action == "continue"
+
+
+def test_rejected_page_can_be_viewed_accepted_or_redrawn(db, monkeypatch) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from taletoon.api.main import create_app
+    from taletoon.picturebook import page_review_decisions
+    from taletoon.workbench import runner as runner_module
+
+    reason = '角色图片审核未通过：[{"panel_no": 4, "reason": "头巾样式不一致"}]'
+    with session_scope(db) as session:
+        _task(
+            session,
+            input_payload={"source_id": "ali_cogia", "project_id": "proj1"},
+            error_payload={
+                "failure": {"node_key": "page_image:ep:2", "node_type": "comic_page_image", "message": reason}
+            },
+        )
+        _node(session, "page_image:ep:2", "comic_page_image", "blocked", reason)
+    png = BytesIO()
+    Image.new("RGB", (16, 9), "white").save(png, format="PNG")
+    page_review_decisions.record_rejection("proj1", "page_image:ep:2", png.getvalue(), [{"panel_no": 4}])
+    calls = []
+    monkeypatch.setattr(runner_module.runner, "retry_picturebook_production_job", lambda task_id: calls.append(task_id))
+    client = TestClient(create_app())
+
+    issue = client.get("/picturebooks/productions/job1").json()["issue"]
+    assert issue["code"] == "character_review_rejected" and issue["action_label"] == "重画这一页"
+    image = client.get(issue["review_decision"]["image_url"])
+    assert image.status_code == 200 and image.headers["content-type"] == "image/png"
+
+    assert client.post("/picturebooks/productions/job1/pages/accept").status_code == 200
+    assert page_review_decisions.load_decision("proj1", "page_image:ep:2")["accepted"] is True
+    assert client.post("/picturebooks/productions/job1/pages/redraw").status_code == 200
+    assert page_review_decisions.load_decision("proj1", "page_image:ep:2") is None
+    assert calls == ["job1", "job1"]
+    assert client.post("/picturebooks/productions/job1/pages/redraw").status_code == 409  # nothing left to decide

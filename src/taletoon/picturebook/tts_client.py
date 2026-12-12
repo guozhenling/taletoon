@@ -887,6 +887,10 @@ def generate_fairy_tale_tts_segment_node(
     _, narration_prompt = _resolve_tts_context(project, speed)
     if str(segment["language"]).strip().lower() == "zh":
         narration_prompt = fairy_tale_narration_prompt("zh")
+    if session.new or session.dirty or session.deleted:
+        # Release SQLite's write lock before waiting on the provider, so
+        # parallel narration clips and page images can record their results.
+        session.commit()
     audio = _invoke_tts_provider(
         provider,
         str(segment["text"]),
