@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from taletoon.db.models import PicturebookDeliveryVariant
@@ -110,7 +111,23 @@ def record_fairy_tale_production_node_report(
     output_paths: dict[str, str] | None = None,
     errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    variant = session.query(PicturebookDeliveryVariant).filter_by(delivery_variant_id=delivery_variant_id).one_or_none()
+    # Page images and narration now finish in parallel, and each one rewrites
+    # this whole report. Take the row's write lock *before* reading it (a
+    # no-op UPDATE; SQLite holds the lock until the caller commits, Postgres
+    # locks the row), then read the latest committed report, so concurrent
+    # updates queue instead of overwriting each other.
+    session.execute(
+        update(PicturebookDeliveryVariant)
+        .where(PicturebookDeliveryVariant.delivery_variant_id == delivery_variant_id)
+        .values(output_manifest_json=PicturebookDeliveryVariant.output_manifest_json)
+        .execution_options(synchronize_session=False)
+    )
+    variant = (
+        session.query(PicturebookDeliveryVariant)
+        .populate_existing()
+        .filter_by(delivery_variant_id=delivery_variant_id)
+        .one_or_none()
+    )
     if variant is None:
         raise ValueError("delivery variant 不存在")
 
