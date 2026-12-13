@@ -871,7 +871,10 @@ def preview_picturebook_asset(asset_id: str) -> FileResponse:
         if asset is None:
             raise _http_404("资产不存在")
         path = _resolve_safe_picturebook_asset_path(asset)
-        return FileResponse(path, media_type=asset.mime_type or "application/octet-stream", filename=path.name)
+        from taletoon.picturebook.readable_delivery import download_filename
+
+        name = download_filename(session, asset) or path.name
+        return FileResponse(path, media_type=asset.mime_type or "application/octet-stream", filename=name)
 
 
 @router.get("/fairy-tale-voices", summary="已缓存的童话配音选项")

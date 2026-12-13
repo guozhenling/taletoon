@@ -11,7 +11,14 @@ import zipfile
 
 from PIL import Image
 
-from taletoon.db.models import PicturebookAsset, PicturebookDeliveryVariant, PicturebookProject, StorySeriesChapterRun
+from taletoon.db.models import (
+    PicturebookAsset,
+    PicturebookDeliveryVariant,
+    PicturebookProject,
+    StoryAdaptationRecord,
+    StoryLibraryItem,
+    StorySeriesChapterRun,
+)
 from taletoon.picturebook.fairy_tale_intro_package import english_story_title
 from taletoon.picturebook.storage import get_picturebook_output_root
 from taletoon.story_library.odyssey_catalog import get_odyssey_chapter
@@ -251,12 +258,107 @@ class _DeliveryNaming:
     def chinese_episode_prefix(self, episode: int) -> str:
         return f"{self.chinese_base}__第{episode:02d}集__"
 
+    english_title: str = ""
+
     def english_episode_prefix(self, episode: int) -> str:
-        english_title = _safe_name(
-            english_story_title(str((self.project.story_brief or {}).get("source_title_en") or self.source_title)),
-            "fairy-tale",
-        )
+        english_title = _safe_name(self.english_title or english_story_title(self.source_title), "fairy-tale")
         return f"{english_title}__Production_{self.sequence:02d}__Episode_{episode:02d}__"
+
+
+def _chinese_title(project: PicturebookProject) -> str:
+    title = str((project.story_brief or {}).get("source_title_zh") or project.title or "童话")
+    return title.replace("童话漫画-", "", 1)
+
+
+def _story_key(project: PicturebookProject) -> str:
+    brief = dict(project.story_brief or {})
+    return str(project.story_library_id or brief.get("source_id") or project.title or project.project_id)
+
+
+def production_sequence(session, project: PicturebookProject) -> int:
+    """Which production of this story this project is (1 for the first), so two
+    productions of the same story never share a file name."""
+    key = _story_key(project)
+    earlier = [
+        other
+        for other in session.query(PicturebookProject).order_by(PicturebookProject.created_at, PicturebookProject.id)
+        if _story_key(other) == key
+    ]
+    ids = [other.project_id for other in earlier]
+    return ids.index(project.project_id) + 1 if project.project_id in ids else max(1, len(ids))
+
+
+def english_title(session, project: PicturebookProject) -> str:
+    """The English title for English file names: the generated child-friendly one,
+    else the project's or the story library's, else a mapping of the Chinese one."""
+    adaptation = (
+        session.query(StoryAdaptationRecord)
+        .filter_by(project_id=project.project_id)
+        .order_by(StoryAdaptationRecord.id.desc())
+        .first()
+    )
+    intro = dict((adaptation.story_contract_snapshot_json or {}).get("intro") or {}) if adaptation else {}
+    if intro.get("title_en"):
+        return str(intro["title_en"])
+    brief_title = str((project.story_brief or {}).get("source_title_en") or "")
+    if brief_title:
+        return brief_title
+    if project.story_library_id:
+        item = session.query(StoryLibraryItem).filter_by(story_id=str(project.story_library_id)).one_or_none()
+        if item is not None and item.title_en:
+            return str(item.title_en)
+    return english_story_title(_chinese_title(project))
+
+
+_EPISODE_IN_PATH = re.compile(r"[\\/]ep(\d+)[\\/]")
+
+
+def download_filename(session, asset: PicturebookAsset) -> str | None:
+    """The name a finished MP4 or SRT is downloaded under.
+
+    Files on disk keep their working names (final-burned.mp4, subtitles.srt);
+    what reaches the person carries the story, the production, the episode,
+    the language and the version, e.g. 商人阿里·科吉亚__第02次制作__第01集__中文字幕版.mp4
+    or "Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4".
+    Returns None for anything that is not a finished video or subtitle file.
+    """
+    path = Path(asset.path)
+    kind = "subtitle" if path.suffix.lower() in {".srt", ".vtt"} else "video" if path.suffix.lower() == ".mp4" else ""
+    if not kind or asset.asset_type not in {"video", "subtitle"}:
+        return None
+    project = session.query(PicturebookProject).filter_by(project_id=asset.project_id).one_or_none()
+    if project is None:
+        return None
+    metadata = dict(asset.asset_metadata or {})
+    language = str(metadata.get("language") or "")
+    if language not in {"zh", "en"}:
+        return None
+    match = _EPISODE_IN_PATH.search(str(path))
+    episode = int(match.group(1)) if match else int(metadata.get("episode_no") or 1)
+    captioned = path.name == "final-burned.mp4"
+    variant = (
+        session.query(PicturebookDeliveryVariant)
+        .filter_by(delivery_variant_id=str(metadata.get("delivery_variant_id") or ""))
+        .one_or_none()
+    )
+    chapter = _variant_chapter_context(project, variant, session=session) if variant is not None else None
+    if chapter is None:
+        chapter = _chapter_delivery_context(project)
+    suffix = path.suffix.lower()
+    if language == "zh":
+        tag = "中文字幕" if kind == "subtitle" else "中文字幕版" if captioned else "中文版"
+        if chapter:
+            return f"{_chapter_stem(chapter, '中文', suffix)}__{tag}{suffix}"
+        sequence = production_sequence(session, project)
+        return (
+            f"{_safe_name(_chinese_title(project), '童话')}__第{sequence:02d}次制作__第{episode:02d}集__{tag}{suffix}"
+        )
+    tag = "EN_Subtitles" if kind == "subtitle" else "English_Subtitled" if captioned else "English"
+    if chapter:
+        return f"{_chapter_stem(chapter, 'English', suffix)}__{tag}{suffix}"
+    title = _safe_name(english_title(session, project), "fairy-tale")
+    sequence = production_sequence(session, project)
+    return f"{title}__Production_{sequence:02d}__Episode_{episode:02d}__{tag}{suffix}"
 
 
 def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage:
@@ -269,15 +371,14 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
         .order_by(PicturebookDeliveryVariant.id.desc())
         .all()
     )
-    source_title = str((project.story_brief or {}).get("source_title_zh") or project.title or "童话")
-    source_title = source_title.replace("童话漫画-", "", 1)
+    source_title = _chinese_title(project)
     # Raises for an unknown Odyssey chapter key, before anything is written.
     _chapter_delivery_context(project)
-    sequence = max(1, sum(1 for variant in variants if variant.language == "en"))
+    sequence = production_sequence(session, project)
     date_text = (project.created_at.date() if project.created_at else None) or __import__("datetime").date.today()
     root = get_picturebook_output_root().resolve() / "deliveries"
     directory = root / f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__{date_text.isoformat()}"
-    naming = _DeliveryNaming(project, directory, source_title, sequence)
+    naming = _DeliveryNaming(project, directory, source_title, sequence, english_title(session, project))
     manifest: dict[str, Any] = {
         "project_id": project_id,
         "directory": str(directory),
@@ -514,6 +615,9 @@ __all__ = [
     "DeliveryPackage",
     "build_delivery_zip",
     "build_readable_delivery_package",
+    "download_filename",
+    "english_title",
     "get_delivery_file",
+    "production_sequence",
     "readable_delivery_filename",
 ]
