@@ -159,6 +159,10 @@ def chat(
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise LLMError(f"LLM 响应结构异常：{data!r}") from exc
+    if (data["choices"][0] or {}).get("finish_reason") == "length":
+        raise LLMError(
+            f"模型输出达到长度上限被截断（max_tokens={max_tokens}）。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。"
+        )
 
     if not content:
         raise LLMError("LLM 返回空内容（请检查 max_tokens 是否充足）")
@@ -206,7 +210,6 @@ def _extract_json(text: str) -> Any:
         return json.loads(candidate.strip())
     except json.JSONDecodeError:
         pass
-
     # Fallback: find the first balanced {...} or [...]
     for opener, closer in (("{", "}"), ("[", "]")):
         start = candidate.find(opener)
@@ -236,4 +239,11 @@ def _extract_json(text: str) -> Any:
                         return json.loads(candidate[start : i + 1])
                     except json.JSONDecodeError:
                         break
+        else:
+            if opener == "{" and (candidate.find("[") == -1 or candidate.find("[") > start):
+                # The answer is an object that never closes: it was cut off.
+                # Do not hand back an inner array as if it were the whole answer.
+                raise LLMError(
+                    "模型返回的 JSON 不完整，输出可能被截断。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。"
+                )
     raise LLMError(f"响应中未找到可用 JSON，原文前 200 字：{text[:200]!r}")

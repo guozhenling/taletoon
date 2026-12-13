@@ -209,6 +209,25 @@ def explain_failure(
             ],
             action=(ACTION_CONTINUE, ("重画这一页", "Redraw this page")),
         )
+    if "被截断" in text or "llm_max_output_tokens" in lowered:
+        return _issue(
+            "model_output_truncated",
+            ("模型的回答太长，被截断了", "The model's answer was cut off"),
+            (
+                "故事规划的内容超过了模型这次允许输出的长度，返回的结果不完整，所以没法用。",
+                "The story plan was longer than the model was allowed to write, so the answer came back incomplete.",
+            ),
+            [
+                (
+                    "在 .env 里调大 LLM_MAX_OUTPUT_TOKENS（默认 16000），重启服务后点继续。",
+                    "Raise LLM_MAX_OUTPUT_TOKENS in .env (default 16000), restart, then continue.",
+                ),
+                (
+                    "如果调大后模型报 400，说明它不支持这么长的输出，换一个输出更长的模型。",
+                    "If the model then returns 400, it cannot write that much; switch to a model with a longer output.",
+                ),
+            ],
+        )
     if "story.logic_unclear" in text or "只听旁白讲不清关键情节" in text:
         return _issue(
             "story_logic_unclear",

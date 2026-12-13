@@ -103,7 +103,8 @@ def _runtime_chat_json(messages: list[dict[str, str]], **kwargs: Any) -> Any:
 
     settings = Settings()
     kwargs.setdefault("timeout", settings.llm_timeout_seconds)
-    return chat_json(messages, max_tokens=6000, temperature=0.2, settings=settings, **kwargs)
+    kwargs.setdefault("max_tokens", settings.llm_max_output_tokens)
+    return chat_json(messages, temperature=0.2, settings=settings, **kwargs)
 
 
 router = APIRouter(prefix="/picturebooks", tags=["fairy-tale-comic"])

@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1/chat/completions"
     llm_model: str = "gpt-4o-mini"
     llm_timeout_seconds: float = 300.0
+    # Output cap for structured planning calls. A whole-story plan with key
+    # details for many beats outgrew the old 6000; it is a ceiling, not a cost.
+    llm_max_output_tokens: int = 16000
     # Optional providers. Each is off until configured, so local planning and
     # tests never require credentials.
     multimodal_enabled: bool = False

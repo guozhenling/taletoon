@@ -376,7 +376,8 @@ def _runtime_chat_json(messages: list[dict[str, str]], **kwargs: Any) -> Any:
     settings = Settings()
     kwargs.setdefault("settings", settings)
     kwargs.setdefault("timeout", settings.llm_timeout_seconds)
-    return chat_json(messages, max_tokens=6000, temperature=0.2, **kwargs)
+    kwargs.setdefault("max_tokens", settings.llm_max_output_tokens)
+    return chat_json(messages, temperature=0.2, **kwargs)
 
 
 def _resolve_source(source_id: str) -> FairyTaleSource:

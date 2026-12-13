@@ -28,7 +28,7 @@ KEY_DETAIL_RULES = (
     "inference 必须附 question，即观众只听旁白就应能回答的问题（例如：How did they find out the friend had cheated?）；"
     "payoff=结论带来的结果。"
     "必须从原文找出这些细节，用简短具体的英文写，不能写成“发现了线索”“想到了办法”这种空话；"
-    "没有推理链的普通节点 key_details 为空数组，不要硬凑。"
+    "没有推理链的普通节点 key_details 为空数组，不要硬凑；每条 text 不超过 25 个英文单词，整个 story_map 合计最多 8 条。"
 )
 
 
