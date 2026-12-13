@@ -47,8 +47,15 @@ def build_channel_intro_text(
     language: str = "zh",
     chapter_key: str | None = None,
     chapter_beats: list[dict[str, Any]] | None = None,
+    intro: dict[str, str] | None = None,
 ) -> str:
-    """Build a story-specific intro used consistently by TTS, timeline, and SRT."""
+    """Build a story-specific intro used consistently by TTS, timeline, and SRT.
+
+    ``intro`` is the generated hook (see ``story_intro``); without it the third
+    line falls back to a sentence from the story itself, never to a stock
+    "long ago, in a faraway land" opening.
+    """
+    intro = dict(intro or {})
     title = str(story_title or "").strip()
     if not title:
         raise IntroPackageError("频道片头缺少故事标题")
@@ -77,27 +84,32 @@ def build_channel_intro_text(
     first_sentence = re.split(r"(?<=[.!?。！？])\s+", summary, maxsplit=1)[0].strip()
     first_sentence = first_sentence[:180].rstrip(" ,，;；:：")
     if str(language).strip().lower() == "en":
-        title = english_story_title(title)
-        context = first_sentence or "a wonderful adventure was about to begin"
+        title = intro.get("title_en") or english_story_title(title)
         chapter_suffix = f" Chapter {chapter.chapter_no:02d}: {chapter.title_en}" if chapter_key else ""
-        return (
-            "Welcome back to Little Lion Bedtime!\n"
-            f"Today's story is {title}{chapter_suffix}.\n"
-            f"Long ago, in a faraway land, {context}"
-        )
+        hook = intro.get("hook_en") or _sentence(first_sentence) or "Let's find out what happens!"
+        return f"Welcome back to Little Lion Bedtime!\nToday's story is {title}{chapter_suffix}.\n{hook}"
     zh_hooks = {
         "小红帽": "一个小女孩带着食物篮，踏上了穿过森林去看望外婆的旅程。",
         "三只小猪": "三只小猪离开家后，开始为自己建造安全的新房子。",
         "皇帝的新装": "一位爱漂亮的皇帝，遇上了两个自称能织出神奇布料的骗子。",
         "阿拉丁与神灯": "一个年轻人意外得到一盏神灯，也迎来了一场奇妙的冒险。",
     }
-    context = (
-        first_sentence
-        if any("\u4e00" <= char <= "\u9fff" for char in first_sentence)
-        else zh_hooks.get(title, "一个奇妙的故事即将开始")
+    hook = (
+        intro.get("hook_zh")
+        or (_sentence(first_sentence) if any("\u4e00" <= char <= "\u9fff" for char in first_sentence) else "")
+        or zh_hooks.get(title)
+        or "我们一起来听听，接下来会发生什么吧！"
     )
     story_label = f"{title}·{chapter_label}" if chapter_label else title
-    return f"欢迎回到小狮子英语！\n今天要讲的故事是：《{story_label}》。\n很久以前，在遥远的国度里，{context}"
+    return f"欢迎回到小狮子英语！\n今天要讲的故事是：《{story_label}》。\n{hook}"
+
+
+def _sentence(text: str) -> str:
+    """A fragment cut from a summary, finished as a sentence."""
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    return text if text[-1] in ".!?。！？" else text + ("。" if "\u4e00" <= text[-1] <= "\u9fff" else ".")
 
 
 class IntroPackageError(ValueError):

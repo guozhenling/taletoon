@@ -1693,6 +1693,8 @@ def create_fairy_tale_project(
             status=ProjectStatus.DRAFT.value,
             story_brief={
                 "source_id": request.source_id,
+                "source_title_zh": source.title_zh,
+                "source_title_en": source.title_en,
                 "story_library_id": request.source_id if origin_kind != "builtin" else None,
                 "story_library_version_id": source_version,
                 "story_source_kind": origin_kind,

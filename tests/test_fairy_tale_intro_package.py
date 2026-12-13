@@ -22,9 +22,7 @@ from taletoon.picturebook.schemas import AudioBytesResult
 
 def test_channel_intro_text_uses_story_context_and_language_brand() -> None:
     assert build_channel_intro_text("小红帽", story_summary="一个小女孩带着篮子去看望生病的外婆。") == (
-        "欢迎回到小狮子英语！\n"
-        "今天要讲的故事是：《小红帽》。\n"
-        "很久以前，在遥远的国度里，一个小女孩带着篮子去看望生病的外婆。"
+        "欢迎回到小狮子英语！\n今天要讲的故事是：《小红帽》。\n一个小女孩带着篮子去看望生病的外婆。"
     )
 
 
@@ -36,8 +34,33 @@ def test_english_channel_intro_uses_little_lion_bedtime_and_story_context() -> N
     ) == (
         "Welcome back to Little Lion Bedtime!\n"
         "Today's story is Little Red Riding Hood.\n"
-        "Long ago, in a faraway land, A girl carries a basket through the forest to visit her grandmother."
+        "A girl carries a basket through the forest to visit her grandmother."
     )
+
+
+def test_generated_hook_and_title_replace_the_stock_opening() -> None:
+    intro = {
+        "title_en": "Ali Cogia and the Jar of Olives",
+        "hook_en": "In Baghdad, a merchant trusts his friend with a jar of olives hiding a thousand gold coins.",
+        "hook_zh": "巴格达的商人阿里，把藏着一千枚金币的橄榄罐托付给了朋友。",
+    }
+    en = build_channel_intro_text("商人阿里·科吉亚", story_summary="Ali Cogia dreams.", language="en", intro=intro)
+    zh = build_channel_intro_text("商人阿里·科吉亚", story_summary="Ali Cogia dreams.", language="zh", intro=intro)
+    assert en.splitlines() == [
+        "Welcome back to Little Lion Bedtime!",
+        "Today's story is Ali Cogia and the Jar of Olives.",
+        intro["hook_en"],
+    ]
+    assert zh.splitlines()[-1] == intro["hook_zh"]
+    for text in (en, zh):
+        assert "faraway" not in text and "遥远的国度" not in text
+
+
+def test_without_a_hook_no_story_gets_the_stock_long_ago_line() -> None:
+    zh = build_channel_intro_text("商人阿里·科吉亚", story_summary="Ali Cogia, a merchant in Baghdad, dreams.")
+    assert zh.splitlines()[-1] == "我们一起来听听，接下来会发生什么吧！"
+    assert "很久以前" not in zh
+    assert build_channel_intro_text("Ali", language="en").splitlines()[-1] == "Let's find out what happens!"
 
 
 def test_odyssey_channel_intro_uses_chapter_fact_instead_of_generic_story_copy() -> None:

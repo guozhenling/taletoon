@@ -17,8 +17,66 @@ from taletoon.db.workbench_repositories import (
 from taletoon.workbench.task_store import _task_event_details
 
 
+def channel_intro_story_text(
+    session: Any, *, project: Any, adaptation: Any, source: Any, chat: Any
+) -> tuple[str, str, str, dict[str, str]]:
+    """Titles, summary and the generated opening line for a project's channel intro.
+
+    The English title falls back to the story library when the project only
+    knows the Chinese one. The opening line is generated once per adaptation and
+    cached on it (see ``story_intro``).
+    """
+    from taletoon.db.models import StoryLibraryItem
+    from taletoon.picturebook.story_intro import ensure_story_intro
+
+    brief = dict(project.story_brief or {})
+    title_zh = str(
+        (source.title_zh if source is not None else "") or brief.get("source_title_zh") or project.title
+    ).replace("童话漫画-", "", 1)
+    title_en = str((source.title_en if source is not None else "") or brief.get("source_title_en") or "")
+    if not title_en and project.story_library_id:
+        item = session.query(StoryLibraryItem).filter_by(story_id=str(project.story_library_id)).one_or_none()
+        title_en = str(item.title_en or "") if item is not None else ""
+    title_en = title_en or title_zh
+    summary = str(
+        (adaptation.full_synopsis if adaptation is not None else "")
+        or (source.adaptation_policy if source is not None else "")
+        or brief.get("summary")
+        or ""
+    ).strip()
+    intro: dict[str, str] = {}
+    if adaptation is not None:
+        intro, updated = ensure_story_intro(
+            dict(adaptation.story_contract_snapshot_json or {}),
+            title_zh=title_zh,
+            title_en=title_en,
+            synopsis=str(adaptation.full_synopsis or ""),
+            age_range=str(project.age_range or "3-5"),
+            chat=chat,
+        )
+        if updated is not None:
+            adaptation.story_contract_snapshot_json = updated
+            session.flush()
+    return title_zh, title_en, summary, intro
+
+
 class MediaNodeHandlersMixin:
     """Production-graph node handlers for media generation, composition and delivery."""
+
+    def _intro_chat(self) -> Any:
+        """The text model for the intro hook: the injected one, none when other providers
+        are faked (tests), else the configured runtime model."""
+        seams = self._automatic_provider_seams
+        if seams.planning_chat_json is not None:
+            return seams.planning_chat_json
+        if any(
+            provider is not None
+            for provider in (seams.image_provider, seams.tts_provider, seams.ffmpeg_runner, seams.character_reviewer)
+        ):
+            return None
+        from taletoon.api.fairy_tale_routes import _runtime_chat_json
+
+        return _runtime_chat_json
 
     def _handle_automatic_localize_and_deliver_node(self, **context: Any) -> dict[str, Any]:
         """Build Chinese delivery from completed English assets through existing services."""
@@ -377,22 +435,9 @@ class MediaNodeHandlersMixin:
                 )
                 .one_or_none()
             )
-            story_title_zh = str(
-                (source.title_zh if source is not None else "")
-                or (project.story_brief or {}).get("source_title_zh")
-                or project.title
-            ).replace("童话漫画-", "", 1)
-            story_title_en = str(
-                (source.title_en if source is not None else "")
-                or (project.story_brief or {}).get("source_title_en")
-                or story_title_zh
+            story_title_zh, story_title_en, story_summary, story_intro = channel_intro_story_text(
+                session, project=project, adaptation=adaptation, source=source, chat=self._intro_chat()
             )
-            story_summary = str(
-                (adaptation.full_synopsis if adaptation is not None else "")
-                or (source.adaptation_policy if source is not None else "")
-                or (project.story_brief or {}).get("summary")
-                or ""
-            ).strip()
             variants = (
                 session.query(PicturebookDeliveryVariant)
                 .filter_by(
@@ -441,6 +486,7 @@ class MediaNodeHandlersMixin:
                     language=language,
                     chapter_key=chapter_key or None,
                     chapter_beats=list((adaptation.narrative_beats_json if adaptation is not None else []) or []),
+                    intro=story_intro,
                 )
                 existing = latest_channel_intro_package(
                     session,
