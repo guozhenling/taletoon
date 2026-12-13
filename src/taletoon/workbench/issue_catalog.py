@@ -165,6 +165,28 @@ def explain_failure(
                 )
             ],
         )
+    if "cannot transition node from" in lowered:
+        return _issue(
+            "known_bug_fixed",
+            ("同一个步骤被执行了两次", "A step was run twice"),
+            (
+                "你在其他页面还在生成时点了继续（或审核裁决），旧版本因此同时开了两条执行线，同一步骤被执行了两次，"
+                "任务就停了。这是程序问题，不是你的配置有误，新版本已修复。已完成的步骤都保留着。",
+                "Continuing while other pages were still being drawn started a second run of the same job, so a step "
+                "ran twice and the job stopped. This was a TaleToon bug, not your settings, and it is fixed. "
+                "Finished steps are kept.",
+            ),
+            [
+                (
+                    "在项目目录运行 git pull，然后重启 ./run-web.sh。",
+                    "Run git pull in the project folder, then restart ./run-web.sh.",
+                ),
+                (
+                    "回到这一页点继续，中断的步骤会重新排队，已完成的不会重做。",
+                    "Come back here and continue; interrupted steps are queued again and finished ones are not redone.",
+                ),
+            ],
+        )
     if ("api_key" in lowered or "api key" in lowered or "密钥" in text) and (
         "未配置" in text or "缺少" in text or "missing" in lowered or "not set" in lowered
     ):

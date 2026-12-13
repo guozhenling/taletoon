@@ -19,7 +19,13 @@ from taletoon.db.workbench_repositories import (
     update_workbench_task,
 )
 from taletoon.workbench.errors import TaskCancelledError, TaskPausedError
-from taletoon.workbench.task_store import STAGE_ANALYZING, STAGE_VALIDATING, _get_task, _task_event_details
+from taletoon.workbench.task_store import (
+    STAGE_ANALYZING,
+    STAGE_VALIDATING,
+    _get_task,
+    _run_with_sqlite_lock_retry,
+    _task_event_details,
+)
 
 
 class ProductionControlMixin:
@@ -236,7 +242,12 @@ class ProductionControlMixin:
             if task is None:
                 raise ValueError("生产任务不存在")
         with self._lock:
+            if task_id in self._production_loops:
+                self._production_wakeups.add(task_id)
+                return
+            self._production_loops.add(task_id)
             completion_event = self._completion_events.setdefault(task_id, threading.Event())
+        self._reset_orphaned_running_nodes(task_id)
         thread = threading.Thread(
             target=self._worker_main,
             name=f"workbench-picturebook-production-{task_id[:8]}",
@@ -244,12 +255,38 @@ class ProductionControlMixin:
                 task_id,
                 "picturebook_production_job",
                 self.run_production_job,
-                {"job_id": task_id, "resume_retryable": include_retryable},
+                {"job_id": task_id, "resume_retryable": include_retryable, "loop_claimed": True},
                 completion_event,
             ),
             daemon=True,
         )
         thread.start()
+
+    def _reset_orphaned_running_nodes(self, task_id: str) -> None:
+        """No loop owns this job in this process, so a step still marked running was
+        abandoned (a crash, or a loop that died on an error): run it again."""
+        from taletoon.db.models import PicturebookProductionNode
+
+        def _reset() -> None:
+            with session_scope(self._database_url) as session:
+                orphans = (
+                    session.query(PicturebookProductionNode).filter_by(parent_task_id=task_id, status="running").all()
+                )
+                for node in orphans:
+                    node.status = "pending"
+                    node.attempt_no = max(int(node.attempt_no) - 1, 0)
+                    node.progress_current = 0
+                if orphans:
+                    append_workbench_task_event(
+                        session,
+                        task_id,
+                        "info",
+                        STAGE_VALIDATING,
+                        "已重新排队上次中断的步骤",
+                        {"node_ids": [node.node_key for node in orphans]},
+                    )
+
+        _run_with_sqlite_lock_retry(self._database_url, _reset)
 
     def _is_autonomous_production_task(self, task_id: str) -> bool:
         with session_scope(self._database_url) as session:

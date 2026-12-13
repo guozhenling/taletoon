@@ -151,7 +151,13 @@ def _root_issue(task: WorkbenchTask, nodes: list[PicturebookProductionNode]) -> 
     if node is None and root_nodes:
         node = root_nodes[0]
     if not failure and node is None:
-        return None
+        # The job itself stopped on an error no step owns: show that error
+        # rather than a bare "stopped at a step".
+        payload = dict(task.error_payload or {})
+        detail = str(payload.get("detail") or payload.get("response_summary") or task.error_message or "")
+        if task.status != "failed" or not detail:
+            return None
+        failure = {"message": detail, "category": payload.get("category")}
     message = str(
         failure.get("message") or (node.blocked_reason if node is not None else "") or task.error_message or ""
     )

@@ -381,3 +381,20 @@ def test_rejected_page_can_be_viewed_accepted_or_redrawn(db, monkeypatch) -> Non
     assert page_review_decisions.load_decision("proj1", "page_image:ep:2") is None
     assert calls == ["job1", "job1"]
     assert client.post("/picturebooks/productions/job1/pages/redraw").status_code == 409  # nothing left to decide
+
+
+def test_a_job_stopped_by_an_error_no_step_owns_still_explains_itself(db) -> None:
+    with session_scope(db) as session:
+        _task(
+            session,
+            status="failed",
+            error_payload={"type": "ValueError", "detail": "cannot transition node from succeeded to running"},
+        )
+        _node(session, "video:zh", "video_compose", "running")
+        _node(session, "qc:zh", "quality_check", "pending")
+        session.flush()
+        view = build_production_view(session, "job1")
+
+    assert view["issue"] is not None
+    assert view["issue"]["title"] == "同一个步骤被执行了两次"
+    assert view["actions"]["continue"] is True

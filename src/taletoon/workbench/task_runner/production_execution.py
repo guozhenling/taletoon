@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+import time
 from typing import Any
 
 from sqlalchemy import select
@@ -42,7 +43,36 @@ class ProductionExecutionMixin:
         task_id: str,
         job_id: str,
         resume_retryable: bool = False,
+        loop_claimed: bool = False,
     ) -> None:
+        """Drive the job's steps until it finishes, stops, or pauses.
+
+        Exactly one loop runs per job in this process. A request to continue
+        while the loop is alive sets a wake-up instead of starting another loop;
+        the loop then makes one more pass before it exits.
+        """
+        if not loop_claimed:
+            with self._lock:
+                if job_id in self._production_loops:
+                    self._production_wakeups.add(job_id)
+                    return
+                self._production_loops.add(job_id)
+        try:
+            while True:
+                self._run_production_loop(task_id, job_id, resume_retryable)
+                with self._lock:
+                    if job_id not in self._production_wakeups:
+                        self._production_loops.discard(job_id)
+                        return
+                    self._production_wakeups.discard(job_id)
+                resume_retryable = True
+        except BaseException:
+            with self._lock:
+                self._production_loops.discard(job_id)
+                self._production_wakeups.discard(job_id)
+            raise
+
+    def _run_production_loop(self, task_id: str, job_id: str, resume_retryable: bool) -> None:
         from taletoon.db.workbench_repositories import summarize_workbench_child_progress
         from taletoon.picturebook.production_repositories import list_runnable_nodes
 
@@ -106,8 +136,16 @@ class ProductionExecutionMixin:
                 self._record_production_job_terminal_state(task_id, succeeded=True)
                 return
             if not runnable and not any_running:
+                with self._lock:
+                    woken = job_id in self._production_wakeups
+                if woken:
+                    return  # a continue arrived: run() makes another pass instead of failing the job
                 self._record_production_job_terminal_state(task_id, succeeded=False)
                 return
+            if not runnable:
+                # Steps of this job are running elsewhere (another process); wait instead of spinning.
+                time.sleep(1.0)
+                continue
             self.schedule_runnable_nodes(job_id, include_retryable=resume_retryable)
 
     def schedule_runnable_nodes(self, job_id: str, *, include_retryable: bool = False) -> None:
@@ -429,6 +467,8 @@ class ProductionExecutionMixin:
         from taletoon.picturebook.production_repositories import mark_node_running
 
         self._checkpoint_production_task(job_id, phase="before_node_start")
+        if not self._claim_production_node(node_id):
+            return  # already running or finished: someone else has it
         with session_scope(self._database_url) as session:
             task = _get_task(session, job_id)
             node = session.get(PicturebookProductionNode, node_id)
@@ -536,6 +576,37 @@ class ProductionExecutionMixin:
             result,
             execution_attempt=execution_attempt,
         )
+
+    def _claim_production_node(self, node_id: int) -> bool:
+        """Atomically take a step that is waiting to run.
+
+        The conditional UPDATE marks it running only if nobody has (SQLite holds
+        the write lock until commit; Postgres locks the row and re-checks the
+        condition), so a step dispatched twice still runs once.
+        """
+        from sqlalchemy import update
+
+        from taletoon.db.models import PicturebookProductionNode
+        from taletoon.picturebook.production_models import ProductionNodeStatus
+
+        claimable = [
+            ProductionNodeStatus.pending.value,
+            ProductionNodeStatus.retryable_failed.value,
+            ProductionNodeStatus.blocked.value,
+        ]
+
+        def _claim() -> bool:
+            with session_scope(self._database_url) as session:
+                result = session.execute(
+                    update(PicturebookProductionNode)
+                    .where(PicturebookProductionNode.id == node_id)
+                    .where(PicturebookProductionNode.status.in_(claimable))
+                    .values(status=ProductionNodeStatus.running.value)
+                    .execution_options(synchronize_session=False)
+                )
+                return result.rowcount == 1
+
+        return bool(_run_with_sqlite_lock_retry(self._database_url, _claim))
 
     def _record_production_node_paused(
         self,

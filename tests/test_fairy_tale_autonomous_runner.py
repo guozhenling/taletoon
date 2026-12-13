@@ -23,6 +23,7 @@ from taletoon.db.models import (
     StoryAdaptationRecord,
     StoryEpisodeRecord,
     WorkbenchTask,
+    WorkbenchTaskEvent,
 )
 from taletoon.db.session import session_scope
 from taletoon.db.workbench_repositories import create_workbench_task
@@ -1980,3 +1981,113 @@ def test_stage_jobs_persist_only_requested_nodes(tmp_path) -> None:
     )
     assert runner.wait_for_completion(compose_task["task_id"], timeout=60) is True
     assert set(calls) == {"subtitle_timeline", "video_compose", "quality_check"}
+
+
+def _fail_then_continue_fixture(tmp_path):
+    database_url, runner = _create_runner(tmp_path)
+    with session_scope(database_url) as session:
+        project_id, variant_id = _seed_autonomous_story_fixture(session, image_concurrency=2, tts_concurrency=2)
+        _create_production_job_task(session, task_id="job-1", project_id=project_id, variant_id=variant_id)
+        _seed_production_job_nodes(session, task_id="job-1", project_id=project_id, variant_id=variant_id)
+        pages = (
+            session.query(PicturebookProductionNode)
+            .filter_by(parent_task_id="job-1", node_type="comic_page_image")
+            .order_by(PicturebookProductionNode.id)
+            .all()
+        )
+        failing_key = pages[0].node_key
+        node_types = {
+            node.node_type for node in session.query(PicturebookProductionNode).filter_by(parent_task_id="job-1")
+        }
+    runner._test_node_types = node_types
+    return database_url, runner, failing_key
+
+
+def test_continue_while_other_pages_are_still_drawing_runs_every_step_once(tmp_path, monkeypatch) -> None:
+    """The reported bug: a page is rejected while other pages are still drawing, the
+    person continues, and a second scheduling loop dispatched the same narration twice."""
+    from collections import Counter
+
+    monkeypatch.delenv("IMAGE_CONCURRENCY", raising=False)
+    monkeypatch.delenv("TTS_CONCURRENCY", raising=False)
+    database_url, runner, failing_key = _fail_then_continue_fixture(tmp_path)
+    runs: Counter[str] = Counter()
+    lock = threading.Lock()
+    release_other_pages = threading.Event()
+
+    def page(**context):
+        key = context["node_key"]
+        with lock:
+            runs[key] += 1
+            first_try = runs[key] == 1
+        if key == failing_key and first_try:
+            raise ValueError("角色图片审核未通过：panel 4")
+        if key != failing_key:
+            release_other_pages.wait(timeout=10)
+        return {"artifact_ids": [f"asset-{key}"]}
+
+    def other(**context):
+        with lock:
+            runs[context["node_key"]] += 1
+        return {"artifact_ids": [f"asset-{context['node_key']}"]}
+
+    runner._production_node_handlers = {node_type: other for node_type in runner._test_node_types}
+    runner._production_node_handlers["comic_page_image"] = page
+    first_loop = threading.Thread(target=runner.run_production_job, args=("job-1", "job-1"), daemon=True)
+    first_loop.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with session_scope(database_url) as session:
+            node = session.query(PicturebookProductionNode).filter_by(node_key=failing_key).one()
+            if node.status in {"retryable_failed", "blocked"}:
+                break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("the first page never failed")
+
+    runner.retry_picturebook_production_job("job-1")  # "这张可以，就用它" / continue
+    assert "job-1" in runner._production_wakeups  # woke the live loop instead of starting a second one
+    release_other_pages.set()
+    first_loop.join(timeout=30)
+    assert not first_loop.is_alive()
+
+    with session_scope(database_url) as session:
+        nodes = session.query(PicturebookProductionNode).filter_by(parent_task_id="job-1").all()
+        statuses = {node.node_key: node.status for node in nodes}
+    assert set(statuses.values()) == {"succeeded"}, statuses
+    assert runs[failing_key] == 2
+    assert all(count == 1 for key, count in runs.items() if key != failing_key), runs
+
+
+def test_a_step_dispatched_twice_is_claimed_once(tmp_path) -> None:
+    database_url, runner, failing_key = _fail_then_continue_fixture(tmp_path)
+    with session_scope(database_url) as session:
+        node_id = session.query(PicturebookProductionNode).filter_by(node_key=failing_key).one().id
+    assert runner._claim_production_node(node_id) is True
+    assert runner._claim_production_node(node_id) is False
+    with session_scope(database_url) as session:
+        session.get(PicturebookProductionNode, node_id).status = "succeeded"
+    assert runner._claim_production_node(node_id) is False
+
+
+def test_continue_requeues_a_step_left_running_by_a_dead_loop(tmp_path) -> None:
+    database_url, runner, failing_key = _fail_then_continue_fixture(tmp_path)
+    runner._production_node_handlers = {
+        node_type: (lambda **context: {"artifact_ids": [f"asset-{context['node_key']}"]})
+        for node_type in runner._test_node_types
+    }
+    with session_scope(database_url) as session:
+        node = session.query(PicturebookProductionNode).filter_by(node_key=failing_key).one()
+        node.status = "running"
+        node.attempt_no = 1
+        task = session.query(WorkbenchTask).filter_by(task_id="job-1").one()
+        task.status = "failed"
+        task.error_payload = {"type": "ValueError", "detail": "cannot transition node from succeeded to running"}
+
+    runner.resume_picturebook_production_job("job-1")
+    assert runner.wait_for_completion("job-1", timeout=30)
+    with session_scope(database_url) as session:
+        statuses = {n.status for n in session.query(PicturebookProductionNode).filter_by(parent_task_id="job-1")}
+        events = [e.message for e in session.query(WorkbenchTaskEvent).filter_by(task_id="job-1")]
+    assert statuses == {"succeeded"}
+    assert "已重新排队上次中断的步骤" in events

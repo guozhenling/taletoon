@@ -869,7 +869,8 @@ def mark_node_running(
     execution_attempt: int | None = None,
 ) -> PicturebookProductionNode:
     record = _get_node(session, node)
-    _set_status(record, ProductionNodeStatus.running)
+    if record.status != ProductionNodeStatus.running.value:  # the runner claims steps as running first
+        _set_status(record, ProductionNodeStatus.running)
     record.attempt_no = _validate_execution_attempt(
         record,
         execution_attempt if execution_attempt is not None else record.attempt_no + 1,

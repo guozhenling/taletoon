@@ -66,6 +66,11 @@ class TaskCoreMixin:
         # task_id -> threading.Event, set when the worker reaches a terminal state.
         self._completion_events: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
+        # One scheduling loop per production job. A continue/accept/redraw that
+        # arrives while the loop is still draining wakes that loop instead of
+        # starting a second one, which would dispatch the same steps twice.
+        self._production_loops: set[str] = set()
+        self._production_wakeups: set[str] = set()
         self._production_node_handlers: dict[str, Any] = {}
         self._automatic_provider_seams = automatic_provider_seams or FairyTaleAutomaticProviderSeams()
         self._checkpoint_hook = checkpoint_hook
