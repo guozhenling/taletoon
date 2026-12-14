@@ -123,3 +123,11 @@ def test_the_catalog_names_the_provider_from_the_tag_not_from_words() -> None:
     assert issue.code == "model_unavailable_name" and "LLM_MODEL" in " ".join(issue.steps)
     # untagged messages still fall back to the old rules
     assert explain_failure("Could not reach image API", node_type="comic_page_image").code == "network"
+
+
+def test_a_per_minute_429_is_a_rate_limit_even_when_it_says_quota() -> None:
+    from taletoon.provider_errors import classify_http
+
+    body = "Quota exceeded for quota metric 'Requests' and limit 'Requests per minute'"
+    assert classify_http(429, body) == "rate_limit"
+    assert classify_http(429, '{"error": {"code": "insufficient_quota"}}') == "quota"

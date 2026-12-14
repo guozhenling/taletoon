@@ -1,0 +1,62 @@
+{
+  "_note": "Response bodies shaped like each provider's documented API (OpenAI-compatible chat completions and images, Google Cloud Text-to-Speech text:synthesize). They are written from the public API references, NOT recorded from real calls: they check that our clients send the documented request and read the documented response and error shapes.",
+  "chat_ok": {
+    "id": "chatcmpl-123",
+    "object": "chat.completion",
+    "created": 1700000000,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {"role": "assistant", "content": "{\"title\": \"The Three Pigs\"}"},
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52}
+  },
+  "chat_truncated": {
+    "id": "chatcmpl-124",
+    "object": "chat.completion",
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {"role": "assistant", "content": "{\"title\": \"The Thr"},
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {"prompt_tokens": 40, "completion_tokens": 64, "total_tokens": 104}
+  },
+  "openai_error_auth": {
+    "error": {"message": "Incorrect API key provided.", "type": "invalid_request_error", "param": null, "code": "invalid_api_key"}
+  },
+  "openai_error_rate_limit": {
+    "error": {"message": "Rate limit reached for requests.", "type": "requests", "param": null, "code": "rate_limit_exceeded"}
+  },
+  "openai_error_quota": {
+    "error": {"message": "You exceeded your current quota.", "type": "insufficient_quota", "param": null, "code": "insufficient_quota"}
+  },
+  "openai_error_model": {
+    "error": {"message": "The model `gpt-missing` does not exist.", "type": "invalid_request_error", "param": null, "code": "model_not_found"}
+  },
+  "openai_error_server": {
+    "error": {"message": "The server had an error while processing your request.", "type": "server_error", "param": null, "code": null}
+  },
+  "openai_error_bad_param": {
+    "error": {"message": "Invalid parameter: 'response_format' is not supported with this model.", "type": "invalid_request_error", "param": "response_format", "code": null}
+  },
+  "image_ok_b64": {
+    "created": 1700000000,
+    "data": [{"b64_json": "aGVsbG8gaW1hZ2U="}],
+    "usage": {"total_tokens": 100, "input_tokens": 50, "output_tokens": 50}
+  },
+  "google_tts_ok": {
+    "audioContent": "UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA="
+  },
+  "google_error_auth": {
+    "error": {"code": 403, "message": "Method doesn't allow unregistered callers. Please use API Key.", "status": "PERMISSION_DENIED"}
+  },
+  "google_error_rate_limit": {
+    "error": {"code": 429, "message": "Quota exceeded for quota metric 'Requests' and limit 'Requests per minute' of service 'texttospeech.googleapis.com'.", "status": "RESOURCE_EXHAUSTED"}
+  }
+}

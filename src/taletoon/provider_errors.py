@@ -27,6 +27,13 @@ def classify_http(status: int, body: str = "") -> str:
     lowered = body.lower()
     if status in {401, 403}:
         return "auth"
+    # Per-minute limits come back as 429 and often say "quota" (Google:
+    # "Quota exceeded for quota metric ... per minute"): that is a rate limit,
+    # not an empty account.
+    if status == 429 and any(
+        word in lowered for word in ("per minute", "per second", "rate limit", "rate_limit", "too many requests")
+    ):
+        return "rate_limit"
     if status == 402 or any(word in lowered for word in ("insufficient_quota", "quota", "balance", "额度")):
         return "quota"
     if status == 429:
