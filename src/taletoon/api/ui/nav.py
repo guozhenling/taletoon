@@ -10,16 +10,17 @@ from html import escape
 APP_NAME = "TaleToon"
 
 # (key, label, href); labels are in the source locale and translated in the browser.
+# The order is the way a newcomer works: pick a story, make it, watch it, configure.
 NAV_ITEMS: list[tuple[str, str, str]] = [
-    ("fairy_tale_comic", "童话漫画短片", "/picturebooks/fairy-tale-comic/view"),
     ("story_library", "故事库", "/story-library/view"),
-    ("picturebooks", "绘本短视频", "/picturebooks/view"),
-    ("image_generation", "图片生成", "/images/generate/view"),
+    ("fairy_tale_comic", "童话制作", "/picturebooks/fairy-tale-comic/view"),
+    ("tasks", "任务中心", "/tasks/view"),
+    ("model_settings", "设置", "/settings/models/view"),
 ]
 
-SYSTEM_ITEMS: list[tuple[str, str, str]] = [
-    ("tasks", "任务中心", "/tasks/view"),
-    ("model_settings", "模型设置", "/settings/models/view"),
+# Helpers that are not part of making a video.
+TOOL_ITEMS: list[tuple[str, str, str]] = [
+    ("image_generation", "图片生成", "/images/generate/view"),
 ]
 
 
@@ -37,8 +38,8 @@ def render_side_nav(active: str) -> str:
         f'<a class="brand" href="{NAV_ITEMS[0][2]}"><span class="brand-mark" aria-hidden="true"></span>'
         f"<span data-i18n-skip>{APP_NAME}</span></a>"
         f'<nav class="nav-group" aria-label="主导航">{_links(NAV_ITEMS, active)}</nav>'
-        '<div class="nav-group-label">系统</div>'
-        f'<nav class="nav-group" aria-label="系统">{_links(SYSTEM_ITEMS, active)}</nav>'
+        '<div class="nav-group-label">工具</div>'
+        f'<nav class="nav-group" aria-label="工具">{_links(TOOL_ITEMS, active)}</nav>'
         '<div class="nav-footer"><span class="nav-group-label">语言</span>'
         '<div class="lang-switch" role="group" aria-label="界面语言">'
         '<button type="button" data-lang-choice="en" aria-pressed="true">EN</button>'
@@ -49,7 +50,7 @@ def render_side_nav(active: str) -> str:
 
 
 def _crumb_label(active: str) -> str:
-    for key, label, _href in NAV_ITEMS + SYSTEM_ITEMS:
+    for key, label, _href in NAV_ITEMS + TOOL_ITEMS:
         if key == active:
             return label
     return ""

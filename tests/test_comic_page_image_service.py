@@ -36,6 +36,7 @@ from taletoon.picturebook.comic_panel_service import (
     resolve_page_character_contract,
 )
 from taletoon.picturebook.image_pipeline import ComicImageContractError, resolve_comic_canvas_contract
+from tests.conftest import use_image_canvas
 
 
 def _png() -> bytes:
@@ -99,22 +100,10 @@ NEAR_LANDSCAPE = make_png(1672, 941)
 def configure_canvas_profile(session, *, size: str = "1920x1080") -> None:
     session.add(
         ModelSetting(
-            model_type="image",
-            provider="openai_compatible",
-            base_url="https://example.test",
-            model_name="gpt-image-2",
-            strategy_json={
-                "image_canvas_profile": {
-                    "profile_id": "test-exact-landscape",
-                    "supported_sizes": [size],
-                    "comic_landscape_size": size,
-                    "enforce_exact_aspect_ratio": True,
-                    "allow_letterbox": False,
-                    "allow_crop": False,
-                }
-            },
+            model_type="image", provider="openai_compatible", base_url="https://example.test", model_name="gpt-image-2"
         )
     )
+    use_image_canvas(size)
 
 
 def _seed_integrity_page(session, tmp_path, *, page_id: str = "integrity-page", page_no: int = 1) -> FairyTaleComicPage:
@@ -369,17 +358,7 @@ def test_landscape_retry_uses_initial_canvas_contract_after_settings_change(tmp_
     def provider(prompt: str, *, size: str | None = None, **kwargs) -> bytes:  # noqa: ANN003
         request_sizes.append(size)
         if len(request_sizes) == 1:
-            setting = session.query(ModelSetting).filter_by(model_type="image").one()
-            setting.strategy_json = {
-                "image_canvas_profile": {
-                    "profile_id": "changed-profile",
-                    "supported_sizes": ["1920x1080"],
-                    "comic_landscape_size": "1920x1080",
-                    "enforce_exact_aspect_ratio": True,
-                    "allow_letterbox": False,
-                    "allow_crop": False,
-                }
-            }
+            use_image_canvas("1920x1080")  # the person changes the size mid-run
             session.commit()
             raise urllib.error.URLError("temporary network failure")
         return ALTERNATE_LANDSCAPE

@@ -418,7 +418,27 @@ def _automatic_http_error(exc: Exception) -> HTTPException:
     )
 
 
+def _require_providers_ready(*, static_gaps: bool = True) -> None:
+    """Refuse to start a production that would stop midway on a provider problem.
+
+    First the free configuration check, then one tiny real request per provider
+    (reused for half an hour after it passes); see ``taletoon.provider_check``.
+    """
+    from taletoon.model_settings.service import production_model_gaps
+    from taletoon.provider_check import preflight
+
+    if static_gaps and (gaps := production_model_gaps()):
+        raise _http_400("还不能开始制作，缺少以下模型配置（改完 .env 无需重启）：" + "；".join(gaps))
+    if failed := preflight():
+        raise _http_400(
+            "还不能开始制作，模型连接检查没有通过："
+            + "；".join(f"{item.label}：{item.message}{item.fix}" for item in failed)
+            + "（可以在「设置」页点「检查连接」重新检查）"
+        )
+
+
 def _submit_automatic_production(*, scope: str, series_id: str, chapter_key: str, config: dict[str, Any]) -> dict:
+    _require_providers_ready(static_gaps=False)  # the live check reports missing keys too
     try:
         return runner.submit_fairy_tale_automatic_production(
             scope=scope,
@@ -1771,10 +1791,7 @@ def create_autonomous_fairy_tale_production(request: AutonomousProductionRequest
                 "settings_snapshot_hash": str(payload.get("settings_snapshot_hash") or ""),
             }
 
-    from taletoon.model_settings.service import production_model_gaps
-
-    if gaps := production_model_gaps():
-        raise _http_400("还不能开始制作，缺少以下模型配置（改完 .env 无需重启）：" + "；".join(gaps))
+    _require_providers_ready()
 
     project_id = "ft_auto_" + hashlib.sha256(canonical_key.encode("utf-8")).hexdigest()[:16]
     project_request = FairyTaleProjectCreateRequest(

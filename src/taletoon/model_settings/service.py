@@ -1,8 +1,11 @@
-"""Service layer for model settings (Task 1).
+"""Model configuration: one source, ``.env``.
 
-Reads merge persisted DB rows over environment defaults; writes record only
-``has_api_key`` (the real key stays in the environment / .env). All response
-models are safe-by-construction — they never carry an ``api_key`` field.
+Every provider reads its settings from ``.env`` (or the process environment)
+through this module. The settings page shows the values in effect and where
+each one comes from; it does not edit them. Rows that the old settings page
+saved in the database no longer apply, and ``legacy_saved_settings`` lists any
+that differ so nobody loses a value they relied on. Response models never
+carry an ``api_key`` field.
 """
 
 from __future__ import annotations
@@ -13,19 +16,15 @@ from pathlib import Path
 from typing import Literal
 
 from taletoon.config import Settings
-from taletoon.db.repositories import get_model_setting, upsert_model_setting
+from taletoon.db.repositories import get_model_setting
 from taletoon.db.session import session_scope
 from taletoon.model_settings.schemas import (
     ImageCanvasProfile,
-    ImageModelSettingsUpdate,
     ModelSettingsResponse,
-    MultimodalModelSettingsUpdate,
     MultimodalStrategy,
     SafeImageModelSettings,
     SafeModelSettings,
     SafeMultimodalModelSettings,
-    TextModelSettingsUpdate,
-    TtsModelSettingsUpdate,
 )
 
 _DEFAULT_CAPABILITIES = ["text", "image", "video", "audio"]
@@ -91,56 +90,30 @@ def _first_secret_value(
 
 
 def resolve_provider_runtime_config(kind: Literal["image", "tts"]) -> ProviderRuntimeConfig:
-    """Resolve runtime provider config from the same sources the settings UI summarizes."""
+    """Resolve a provider's runtime config. ``.env`` (and the process environment) is the only source."""
     settings = Settings()
     file_values = _read_env_file_values()
-    with session_scope(settings.database_url) as session:
-        row = get_model_setting(session, kind)
-        row_data = (
-            {
-                "provider": row.provider,
-                "base_url": row.base_url,
-                "model_name": row.model_name,
-            }
-            if row is not None
-            else None
-        )
-
     if kind == "image":
-        provider = row_data["provider"] if row_data else settings.image_provider
         resolved_base_url, _ = _first_config_value(
             None, file_values, "IMAGE_API_BASE_URL", "IMAGE_BASE_URL", "OPENAI_BASE_URL"
         )
-        base_url = row_data["base_url"] if row_data else (resolved_base_url or settings.image_base_url)
-        model_name = row_data["model_name"] if row_data else settings.image_model
-        api_key, source = _first_secret_value(
-            settings.image_api_key,
-            file_values,
-            "IMAGE_API_KEY",
-            "OPENAI_API_KEY",
-        )
+        api_key, source = _first_secret_value(settings.image_api_key, file_values, "IMAGE_API_KEY", "OPENAI_API_KEY")
         return ProviderRuntimeConfig(
             kind=kind,
-            provider=provider,
-            base_url=base_url,
-            model_name=model_name,
+            provider=settings.image_provider,
+            base_url=resolved_base_url or settings.image_base_url,
+            model_name=settings.image_model,
             api_key=api_key,
             has_api_key=bool(api_key),
             api_key_source=source,
         )
-
-    provider = row_data["provider"] if row_data else settings.tts_provider
-    base_url = row_data["base_url"] if row_data else None
-    model_name = row_data["model_name"] if row_data else settings.tts_model
-    resolved_base_url, _ = _first_config_value(
-        base_url or settings.tts_base_url, file_values, "TTS_BASE_URL", "OPENAI_BASE_URL"
-    )
+    resolved_base_url, _ = _first_config_value(settings.tts_base_url, file_values, "TTS_BASE_URL", "OPENAI_BASE_URL")
     api_key, source = _first_secret_value(settings.tts_api_key, file_values, "TTS_API_KEY", "OPENAI_API_KEY")
     return ProviderRuntimeConfig(
         kind=kind,
-        provider=provider,
+        provider=settings.tts_provider,
         base_url=resolved_base_url or "https://api.openai.com",
-        model_name=model_name or "gpt-4o-mini-tts",
+        model_name=settings.tts_model or "gpt-4o-mini-tts",
         api_key=api_key,
         has_api_key=bool(api_key),
         api_key_source=source,
@@ -211,155 +184,125 @@ def image_canvas_profile_from_env(settings: Settings | None = None) -> ImageCanv
 
 
 def get_model_settings() -> ModelSettingsResponse:
-    """Merge persisted model-config rows over env defaults. Never returns keys."""
+    """The model configuration in effect, from ``.env``. Never returns keys."""
     settings = Settings()
-    text = _text_from_env(settings)
-    multimodal = _multimodal_from_env(settings)
     image = _image_from_env(settings).model_copy(
         update={"image_canvas_profile": image_canvas_profile_from_env(settings)}
     )
-    tts = _tts_from_env(settings)
-    with session_scope(settings.database_url) as session:
-        text_row = get_model_setting(session, "text")
-        if text_row is not None:
-            text = SafeModelSettings(
-                provider=text_row.provider,
-                base_url=text_row.base_url,
-                model_name=text_row.model_name,
-                enabled=text_row.enabled,
-                has_api_key=text_row.has_api_key or bool(settings.llm_api_key),
-                last_test_status=text_row.last_test_status,
-                last_test_error=text_row.last_test_error,
+    return ModelSettingsResponse(
+        text=_text_from_env(settings),
+        multimodal=_multimodal_from_env(settings),
+        image=image,
+        tts=_tts_from_env(settings),
+    )
+
+
+# (kind, label, [(field label, env var names in priority order, secret?)])
+_FIELDS: list[tuple[str, str, list[tuple[str, tuple[str, ...], bool]]]] = [
+    (
+        "text",
+        "文本模型",
+        [
+            ("接口地址", ("LLM_BASE_URL",), False),
+            ("模型", ("LLM_MODEL",), False),
+            ("密钥", ("LLM_API_KEY",), True),
+            ("输出上限", ("LLM_MAX_OUTPUT_TOKENS",), False),
+        ],
+    ),
+    (
+        "image",
+        "图片模型",
+        [
+            ("接口地址", ("IMAGE_API_BASE_URL", "IMAGE_BASE_URL", "OPENAI_BASE_URL"), False),
+            ("模型", ("IMAGE_MODEL",), False),
+            ("密钥", ("IMAGE_API_KEY", "OPENAI_API_KEY"), True),
+            ("图片尺寸", ("IMAGE_CANVAS_SIZE",), False),
+            ("同时生成", ("IMAGE_CONCURRENCY",), False),
+        ],
+    ),
+    (
+        "tts",
+        "配音模型",
+        [
+            ("服务商", ("TTS_PROVIDER",), False),
+            ("接口地址", ("TTS_BASE_URL", "OPENAI_BASE_URL"), False),
+            ("模型", ("TTS_MODEL",), False),
+            ("密钥", ("TTS_API_KEY", "OPENAI_API_KEY"), True),
+            ("同时生成", ("TTS_CONCURRENCY",), False),
+        ],
+    ),
+    (
+        "multimodal",
+        "多模态审核模型",
+        [
+            ("启用", ("MULTIMODAL_ENABLED",), False),
+            ("接口地址", ("MULTIMODAL_BASE_URL",), False),
+            ("模型", ("MULTIMODAL_MODEL",), False),
+            ("密钥", ("MULTIMODAL_API_KEY",), True),
+        ],
+    ),
+]
+
+_DEFAULTS = {
+    "LLM_MAX_OUTPUT_TOKENS": "16000",
+    "IMAGE_CONCURRENCY": "3",
+    "TTS_CONCURRENCY": "5",
+    "TTS_PROVIDER": "openai_compatible",
+}
+
+
+def effective_configuration() -> list[dict]:
+    """Each setting as it is in effect, and where it comes from. Keys are shown only as set / not set."""
+    file_values = _read_env_file_values()
+    groups = []
+    for kind, label, fields in _FIELDS:
+        rows = []
+        for field_label, names, secret in fields:
+            value, source = None, None
+            for name in names:
+                if os.environ.get(name):
+                    value, source = os.environ[name], f"环境变量 {name}"
+                    break
+                if file_values.get(name):
+                    value, source = file_values[name], f".env 的 {name}"
+                    break
+            if value is None and names[0] in _DEFAULTS:
+                value, source = _DEFAULTS[names[0]], "默认值"
+            rows.append(
+                {
+                    "label": field_label,
+                    "env": names[0],
+                    "value": ("已设置" if value else "未设置") if secret else (value or "未设置"),
+                    "set": bool(value),
+                    "source": source or f"未设置（在 .env 写 {names[0]}=…）",
+                }
             )
-        multimodal_row = get_model_setting(session, "multimodal")
-        if multimodal_row is not None:
-            multimodal = SafeMultimodalModelSettings(
-                provider=multimodal_row.provider,
-                base_url=multimodal_row.base_url,
-                model_name=multimodal_row.model_name,
-                enabled=multimodal_row.enabled,
-                has_api_key=multimodal_row.has_api_key or bool(settings.multimodal_api_key),
-                capabilities=multimodal_row.capabilities_json.get("capabilities", _DEFAULT_CAPABILITIES),
-                strategy=MultimodalStrategy(**(multimodal_row.strategy_json or {})),
-                last_test_status=multimodal_row.last_test_status,
-                last_test_error=multimodal_row.last_test_error,
-            )
-        image_row = get_model_setting(session, "image")
-        if image_row is not None:
-            image_runtime = resolve_provider_runtime_config("image")
-            image_canvas_profile = image_canvas_profile_from_env(settings)
-            if (profile_data := (image_row.strategy_json or {}).get("image_canvas_profile")) is not None:
-                image_canvas_profile = ImageCanvasProfile.model_validate(profile_data)
-            image = SafeImageModelSettings(
-                provider=image_row.provider,
-                base_url=image_row.base_url,
-                model_name=image_row.model_name,
-                enabled=image_row.enabled,
-                has_api_key=image_runtime.has_api_key,
-                last_test_status=image_row.last_test_status,
-                last_test_error=image_row.last_test_error,
-                image_canvas_profile=image_canvas_profile,
-            )
-        tts_row = get_model_setting(session, "tts")
-        if tts_row is not None:
-            tts_runtime = resolve_provider_runtime_config("tts")
-            tts = SafeModelSettings(
-                provider=tts_row.provider,
-                base_url=tts_row.base_url,
-                model_name=tts_row.model_name,
-                enabled=tts_row.enabled,
-                has_api_key=tts_runtime.has_api_key,
-                last_test_status=tts_row.last_test_status,
-                last_test_error=tts_row.last_test_error,
-            )
-    return ModelSettingsResponse(text=text, multimodal=multimodal, image=image, tts=tts)
+        groups.append({"kind": kind, "label": label, "fields": rows})
+    return groups
 
 
-def update_text_model_settings(update: TextModelSettingsUpdate) -> ModelSettingsResponse:
-    """Persist text-model config. An empty key preserves the existing key status."""
+def legacy_saved_settings() -> list[str]:
+    """Values the old settings page saved in the database. They no longer apply; list them so
+    nobody loses a setting they relied on."""
     settings = Settings()
+    effective = get_model_settings()
+    notes = []
     with session_scope(settings.database_url) as session:
-        existing = get_model_setting(session, "text")
-        # A supplied new key wins; else env key; else the previously-stored flag.
-        has_key = bool(update.api_key) or bool(settings.llm_api_key) or bool(existing and existing.has_api_key)
-        upsert_model_setting(
-            session,
-            model_type="text",
-            provider=update.provider,
-            base_url=update.base_url,
-            model_name=update.model_name,
-            enabled=update.enabled,
-            has_api_key=has_key,
-        )
-    return get_model_settings()
+        for kind in ("text", "multimodal", "image", "tts"):
+            row = get_model_setting(session, kind)
+            if row is None:
+                continue
+            current = getattr(effective, kind)
+            for field, saved in (("base_url", row.base_url), ("model_name", row.model_name)):
+                if saved and saved != getattr(current, field):
+                    notes.append(
+                        f"{_KIND_LABELS[kind]}的{_FIELD_LABELS[field]}：旧设置页保存的是 {saved}，现在使用 .env 里的 {getattr(current, field) or '（未设置）'}"
+                    )
+    return notes
 
 
-def update_multimodal_model_settings(update: MultimodalModelSettingsUpdate) -> ModelSettingsResponse:
-    """Persist multimodal-model config + cost-control strategy. Empty key preserved."""
-    settings = Settings()
-    with session_scope(settings.database_url) as session:
-        existing = get_model_setting(session, "multimodal")
-        has_key = bool(update.api_key) or bool(settings.multimodal_api_key) or bool(existing and existing.has_api_key)
-        upsert_model_setting(
-            session,
-            model_type="multimodal",
-            provider=update.provider,
-            base_url=update.base_url,
-            model_name=update.model_name,
-            enabled=update.enabled,
-            capabilities_json={"capabilities": list(update.capabilities)},
-            strategy_json=update.strategy.model_dump(),
-            has_api_key=has_key,
-        )
-    return get_model_settings()
-
-
-def update_image_model_settings(update: ImageModelSettingsUpdate) -> ModelSettingsResponse:
-    settings = Settings()
-    with session_scope(settings.database_url) as session:
-        existing = get_model_setting(session, "image")
-        has_key = (
-            bool(update.api_key)
-            or bool(settings.image_api_key)
-            or _has_any_env_key("IMAGE_API_KEY", "OPENAI_API_KEY")
-            or bool(existing and existing.has_api_key)
-        )
-        strategy_json = dict(existing.strategy_json or {}) if existing is not None else {}
-        if update.image_canvas_profile is not None:
-            strategy_json["image_canvas_profile"] = update.image_canvas_profile.model_dump()
-        upsert_model_setting(
-            session,
-            model_type="image",
-            provider=update.provider,
-            base_url=update.base_url,
-            model_name=update.model_name,
-            enabled=update.enabled,
-            strategy_json=strategy_json,
-            has_api_key=has_key,
-        )
-    return get_model_settings()
-
-
-def update_tts_model_settings(update: TtsModelSettingsUpdate) -> ModelSettingsResponse:
-    settings = Settings()
-    with session_scope(settings.database_url) as session:
-        existing = get_model_setting(session, "tts")
-        has_key = (
-            bool(update.api_key)
-            or bool(settings.tts_api_key)
-            or _has_any_env_key("TTS_API_KEY", "OPENAI_API_KEY")
-            or bool(existing and existing.has_api_key)
-        )
-        upsert_model_setting(
-            session,
-            model_type="tts",
-            provider=update.provider,
-            base_url=update.base_url,
-            model_name=update.model_name,
-            enabled=update.enabled,
-            has_api_key=has_key,
-        )
-    return get_model_settings()
+_KIND_LABELS = {"text": "文本模型", "multimodal": "多模态审核模型", "image": "图片模型", "tts": "配音模型"}
+_FIELD_LABELS = {"base_url": "接口地址", "model_name": "模型"}
 
 
 def production_model_gaps() -> list[str]:

@@ -52,6 +52,7 @@ from taletoon.picturebook.video_composer import (
     build_fairy_tale_subtitle_timeline_node,
     compose_fairy_tale_video_node,
 )
+from tests.conftest import use_image_canvas
 
 
 def _session(tmp_path) -> Session:
@@ -299,6 +300,7 @@ def _seed_story(session: Session) -> dict[str, str]:
             },
         )
     )
+    use_image_canvas("1920x1080")
     session.flush()
 
     design = write_project_file("project-1", "design/pig-1.png", _png())

@@ -1,66 +1,32 @@
-"""FastAPI routes for model settings (Task 1). Mounted under /settings/models."""
+"""Model settings: read the configuration in effect and check connections. Edits happen in ``.env``."""
 
-from fastapi import APIRouter, HTTPException
-from sqlalchemy.exc import OperationalError
+from fastapi import APIRouter
 
-from taletoon.model_settings.schemas import (
-    ImageModelSettingsUpdate,
-    MultimodalModelSettingsUpdate,
-    TextModelSettingsUpdate,
-    TtsModelSettingsUpdate,
-)
-from taletoon.model_settings.service import (
-    get_model_settings,
-    update_image_model_settings,
-    update_multimodal_model_settings,
-    update_text_model_settings,
-    update_tts_model_settings,
-)
+from taletoon.model_settings.service import effective_configuration, get_model_settings, legacy_saved_settings
 
 router = APIRouter(prefix="/settings/models", tags=["model-settings"])
 
 
-def _save(update_fn, update):
-    try:
-        return update_fn(update).model_dump()
-    except OperationalError as exc:
-        if "database is locked" not in str(exc).lower():
-            raise
-        raise HTTPException(
-            status_code=503,
-            detail="模型设置暂时无法保存：当前有长时间任务正在写入数据库，请等待任务进入下一状态后重试。",
-        ) from exc
-
-
-@router.get("", summary="读取模型配置", description="返回文本/多模态模型配置（API Key 仅返回是否已配置，不回显）。")
+@router.get("", summary="读取模型配置", description="返回当前生效的模型配置（API Key 只返回是否已设置）。")
 def read_model_settings() -> dict:
-    return get_model_settings().model_dump()
+    return {
+        **get_model_settings().model_dump(),
+        "effective": effective_configuration(),
+        "legacy_notes": legacy_saved_settings(),
+    }
 
 
 @router.post(
-    "/text", summary="更新文本模型配置", description="更新文本模型 base_url/名称/启用状态；留空 API Key 保留已有 Key。"
+    "/check",
+    summary="检查模型连接",
+    description="对文本、图片、配音、多模态各发一次极小的真实请求（图片只读取模型列表，不生成图片），返回每项是否可用和处理办法。",
 )
-def update_text_model(update: TextModelSettingsUpdate) -> dict:
-    return _save(update_text_model_settings, update)
+def check_model_connections() -> dict:
+    from taletoon.provider_check import check_providers, remember_success
 
-
-@router.post(
-    "/multimodal", summary="更新多模态模型配置", description="更新多模态模型与成本控制策略；留空 API Key 保留已有 Key。"
-)
-def update_multimodal_model(update: MultimodalModelSettingsUpdate) -> dict:
-    return _save(update_multimodal_model_settings, update)
-
-
-@router.post(
-    "/image", summary="更新图片生成模型配置", description="更新文生图/图生图模型配置；留空 API Key 保留已有 Key。"
-)
-@router.put(
-    "/image", summary="更新图片生成模型配置", description="更新文生图/图生图模型配置；留空 API Key 保留已有 Key。"
-)
-def update_image_model(update: ImageModelSettingsUpdate) -> dict:
-    return _save(update_image_model_settings, update)
-
-
-@router.post("/tts", summary="更新语音 TTS 模型配置", description="更新 TTS 模型配置；留空 API Key 保留已有 Key。")
-def update_tts_model(update: TtsModelSettingsUpdate) -> dict:
-    return _save(update_tts_model_settings, update)
+    results = check_providers()
+    remember_success(results)
+    return {
+        "ready": not any(item.required and item.status == "fail" for item in results),
+        "checks": [item.as_dict() for item in results],
+    }

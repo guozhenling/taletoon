@@ -48,7 +48,7 @@ from taletoon.story_library.source_resolver import resolve_story_library_source
 from taletoon.workbench.automatic_adapter import FairyTaleAutomaticProductionAdapter
 from taletoon.workbench.automatic_support import FairyTaleAutomaticProviderSeams
 from taletoon.workbench.runner import WorkbenchTaskRunner
-from tests.conftest import fairy_tale_planning_chat
+from tests.conftest import fairy_tale_planning_chat, use_image_canvas
 from tests.test_series_production import _seed_series_chapter_fixture
 
 
@@ -250,6 +250,7 @@ def _seed_minimal_automatic_fixture(tmp_path) -> tuple[str, str]:
                 },
             )
         )
+        use_image_canvas("1920x1080")
         assert (
             session.query(PicturebookProject).filter_by(project_id="project-odyssey").one().generation_mode
             == "fairy_tale_comic_v2"
@@ -347,6 +348,7 @@ def _seed_automatic_fixture(tmp_path) -> tuple[str, str, str]:
                 },
             )
         )
+        use_image_canvas("1920x1080")
         target = get_chapter_continue_target(session, series_id=series_id, chapter_key="odyssey-04")
         variant = create_delivery_variant(
             session,

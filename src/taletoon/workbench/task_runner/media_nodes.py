@@ -6,10 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from taletoon.db.models import ModelSetting
 from taletoon.db.session import session_scope
 from taletoon.db.workbench_repositories import (
     append_workbench_task_event,
@@ -258,7 +256,9 @@ class MediaNodeHandlersMixin:
                 node_type=str(context["node_type"]),
                 node_key=str(context["node_key"]),
             )
-            image_setting = session.scalar(select(ModelSetting).where(ModelSetting.model_type == "image"))
+            from taletoon.model_settings.service import resolve_provider_runtime_config
+
+            image_setting = resolve_provider_runtime_config("image")
             append_workbench_task_event(
                 session,
                 str(context["job_id"]),

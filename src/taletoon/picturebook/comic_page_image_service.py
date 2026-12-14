@@ -20,7 +20,6 @@ from taletoon.db.models import (
     FairyTaleComicPage,
     FairyTaleComicPanel,
     FairyTaleVisualVersion,
-    ModelSetting,
     PicturebookAsset,
     StoryboardFrameRecord,
 )
@@ -853,7 +852,9 @@ def _generate_one_comic_page(session, run: _ComicImageRun, page, *, regenerate: 
 
 def _prepare_comic_page_prompt(session, run: _ComicImageRun, page) -> _PreparedComicPage:
     """Resolve the canvas contract and references, and persist the prompt as a manifest asset."""
-    image_settings = session.scalar(select(ModelSetting).where(ModelSetting.model_type == "image"))
+    from taletoon.model_settings.service import resolve_provider_runtime_config
+
+    image_settings = resolve_provider_runtime_config("image")  # canvas from IMAGE_CANVAS_SIZE
     contract = resolve_comic_canvas_contract(page, image_settings)
     prompt, references = _prompt(session, page, run.visual, project_id=run.project_id)
     page.reference_asset_ids_json = _reference_asset_ids(references)

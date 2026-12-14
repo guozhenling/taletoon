@@ -120,6 +120,25 @@ def _isolated_database(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", f"sqlite+pysqlite:///{tmp_path / 'test.db'}")
 
 
+def use_image_canvas(size: str = "1920x1080") -> None:
+    """Configure the comic image size the way a person does, through IMAGE_CANVAS_SIZE.
+    ``_reset_image_canvas`` restores the variable after every test."""
+    import os
+
+    os.environ["IMAGE_CANVAS_SIZE"] = size
+
+
+@pytest.fixture(autouse=True)
+def _reset_image_canvas(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMAGE_CANVAS_SIZE", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_provider_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production starts in tests do not run the real provider connection check."""
+    monkeypatch.setenv("PREFLIGHT_CHECK", "false")
+
+
 @pytest.fixture(autouse=True)
 def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests must never reach real platforms; fail fast if one tries."""

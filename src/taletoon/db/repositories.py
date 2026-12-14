@@ -13,46 +13,6 @@ def get_model_setting(session, model_type: str) -> ModelSetting | None:
     return session.query(ModelSetting).filter_by(model_type=model_type).one_or_none()
 
 
-def upsert_model_setting(
-    session,
-    *,
-    model_type: str,
-    provider: str,
-    base_url: str,
-    model_name: str,
-    enabled: bool,
-    capabilities_json: dict | None = None,
-    strategy_json: dict | None = None,
-    has_api_key: bool = False,
-) -> ModelSetting:
-    """Upsert one model-config row. Only ``has_api_key`` is stored — never the key."""
-    row = get_model_setting(session, model_type)
-    if row is None:
-        row = ModelSetting(
-            model_type=model_type,
-            provider=provider,
-            base_url=base_url,
-            model_name=model_name,
-            enabled=enabled,
-            capabilities_json=capabilities_json or {},
-            strategy_json=strategy_json or {},
-            has_api_key=has_api_key,
-        )
-        session.add(row)
-        session.flush()
-        return row
-
-    row.provider = provider
-    row.base_url = base_url
-    row.model_name = model_name
-    row.enabled = enabled
-    row.capabilities_json = capabilities_json or {}
-    row.strategy_json = strategy_json or {}
-    row.has_api_key = has_api_key
-    session.flush()
-    return row
-
-
 def update_model_test_status(
     session,
     *,

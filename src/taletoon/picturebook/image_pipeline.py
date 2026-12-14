@@ -14,7 +14,6 @@ from sqlalchemy import select
 from taletoon.db.models import (
     FairyTaleComicPage,
     FairyTaleVisualVersion,
-    ModelSetting,
     PicturebookAsset,
     StoryAdaptationRecord,
     StoryEpisodeRecord,
@@ -560,11 +559,10 @@ def generate_fairy_tale_page_image_node(
     project = get_picturebook_project(session, project_id)
     if project is None:
         raise ValueError("绘本项目不存在")
+    from taletoon.model_settings.service import resolve_provider_runtime_config
     from taletoon.picturebook.comic_page_image_service import _prompt, _reference_asset_ids, _reference_sheet_asset
 
-    image_settings = session.execute(
-        select(ModelSetting).where(ModelSetting.model_type == "image")
-    ).scalar_one_or_none()
+    image_settings = resolve_provider_runtime_config("image")  # canvas from IMAGE_CANVAS_SIZE
     contract = resolve_comic_canvas_contract(page, image_settings)
     if contract is None or contract.expected_aspect_ratio != "16:9":
         raise ComicImageContractError("image_canvas_profile_missing")

@@ -1,7 +1,7 @@
 from fastapi.testclient import TestClient
 
 from taletoon.api.main import app
-from taletoon.api.ui.nav import NAV_ITEMS, SYSTEM_ITEMS
+from taletoon.api.ui.nav import NAV_ITEMS, TOOL_ITEMS
 from taletoon.db.session import session_scope
 from taletoon.db.workbench_repositories import create_workbench_task
 
@@ -23,7 +23,7 @@ def test_root_redirects_to_fairy_tale_workbench(monkeypatch, tmp_path) -> None:
 
 def test_every_nav_page_renders(monkeypatch, tmp_path) -> None:
     client = _client(monkeypatch, tmp_path)
-    for _key, _label, href in NAV_ITEMS + SYSTEM_ITEMS:
+    for _key, _label, href in NAV_ITEMS + TOOL_ITEMS:
         response = client.get(href)
         assert response.status_code == 200, href
         assert "<html" in response.text.lower()

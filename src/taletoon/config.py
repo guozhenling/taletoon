@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     # Output cap for structured planning calls. A whole-story plan with key
     # details for many beats outgrew the old 6000; it is a ceiling, not a cost.
     llm_max_output_tokens: int = 16000
+    # Before a production starts, check each provider with one tiny real request
+    # (see provider_check). Turn off only for offline development and tests.
+    preflight_check: bool = True
     # Optional providers. Each is off until configured, so local planning and
     # tests never require credentials.
     multimodal_enabled: bool = False

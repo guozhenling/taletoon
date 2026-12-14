@@ -25,10 +25,17 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 
 cd "$ROOT_DIR"
-if [[ "${1:-}" == "--reset-db" ]]; then
-  "$VENV_PYTHON" -m taletoon.db.reset --yes
-  shift
-fi
+# Auto-reload restarts the server whenever a file under src/ changes, which
+# interrupts any production in progress (for example during `git pull`).
+# It is for development only: ./run-web.sh --dev
+RELOAD_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --reset-db) "$VENV_PYTHON" -m taletoon.db.reset --yes ;;
+    --dev) RELOAD_ARGS=(--reload --reload-dir src) ;;
+    *) echo "Unknown option: $arg (use --dev or --reset-db)" >&2; exit 2 ;;
+  esac
+done
 echo "Starting TaleToon at $APP_URL"
 echo "API docs: ${APP_URL}docs"
 
@@ -39,4 +46,7 @@ if command -v open >/dev/null 2>&1; then
   ) &
 fi
 
-exec "$VENV_PYTHON" -m uvicorn taletoon.api.main:app --port "$PORT" --reload --reload-dir src
+if [[ ${#RELOAD_ARGS[@]} -gt 0 ]]; then
+  echo "Development mode: the server restarts when code changes (running productions are interrupted)."
+fi
+exec "$VENV_PYTHON" -m uvicorn taletoon.api.main:app --port "$PORT" ${RELOAD_ARGS[@]+"${RELOAD_ARGS[@]}"}

@@ -1,16 +1,15 @@
 """Safe model-configuration API (Task 1).
 
 Pydantic schemas for the model-settings endpoints. "Safe" here means API keys
-are never serialized: the response models only carry ``has_api_key``. The
-update models accept an optional ``api_key`` but the service stores only the
-boolean presence, keeping the secret in the environment / .env.
+are never serialized: the response models only carry ``has_api_key``. Keys
+live only in the environment / .env.
 """
 
 from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 Capability = Literal["text", "image", "video", "audio"]
 FrameStrategy = Literal["opening_dense", "uniform", "scene_change"]
@@ -85,60 +84,3 @@ class ModelSettingsResponse(BaseModel):
     multimodal: SafeMultimodalModelSettings
     image: SafeImageModelSettings
     tts: SafeModelSettings
-
-
-class TextModelSettingsUpdate(BaseModel):
-    provider: str = "openai_compatible"
-    base_url: str
-    model_name: str
-    api_key: str | None = None
-    enabled: bool = True
-
-    @field_validator("api_key")
-    @classmethod
-    def normalize_empty_key(cls, value: str | None) -> str | None:
-        # Empty string → None so "leave the field blank to keep the existing key"
-        # reads as "no new key supplied", not "clear the key".
-        return value or None
-
-
-class MultimodalModelSettingsUpdate(BaseModel):
-    provider: str = "mimo"
-    base_url: str
-    model_name: str = "mimo-v2.5"
-    api_key: str | None = None
-    enabled: bool = True
-    capabilities: list[Capability] = Field(default_factory=lambda: ["text", "image", "video", "audio"])
-    strategy: MultimodalStrategy = Field(default_factory=MultimodalStrategy)
-
-    @field_validator("api_key")
-    @classmethod
-    def normalize_empty_key(cls, value: str | None) -> str | None:
-        return value or None
-
-
-class ImageModelSettingsUpdate(BaseModel):
-    provider: str = "openai_compatible"
-    base_url: str
-    model_name: str = "gpt-image-2"
-    api_key: str | None = None
-    enabled: bool = True
-    image_canvas_profile: ImageCanvasProfile | None = None
-
-    @field_validator("api_key")
-    @classmethod
-    def normalize_empty_key(cls, value: str | None) -> str | None:
-        return value or None
-
-
-class TtsModelSettingsUpdate(BaseModel):
-    provider: str = "openai_compatible"
-    base_url: str
-    model_name: str = "gpt-4o-mini-tts"
-    api_key: str | None = None
-    enabled: bool = True
-
-    @field_validator("api_key")
-    @classmethod
-    def normalize_empty_key(cls, value: str | None) -> str | None:
-        return value or None
