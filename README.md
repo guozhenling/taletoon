@@ -27,7 +27,8 @@ flowchart LR
     P1 --> G1{Story<br/>quality gate}
     G1 --> P2[Storyboard<br/>episodes + frames]
     P2 --> G2{Storyboard gate}
-    G2 --> P3[Character design<br/>sheets]
+    G2 --> OK{{You confirm<br/>the script}}
+    OK --> P3[Character design<br/>sheets]
     P3 --> G3{Character gate<br/>multimodal review}
     G3 --> P4[Comic page<br/>layout]
     P4 --> G4{Page gate}
@@ -45,6 +46,8 @@ Production runs as a **dependency graph of persisted nodes** (`picturebook/produ
 - **Retry by target.** A failed panel image can be regenerated without touching the rest of the episode.
 - **Observable.** Every node emits events to the workbench task log, with secrets redacted.
 - **Blocked, not broken.** When a quality gate fails, its downstream nodes are marked `blocked`, and the workbench shows the reason.
+- **Nothing paid before you agree.** After the storyboard, production stops at a *script review*: every narration line, the narration-only comprehension check, and the estimated number of images, narration characters and reviews (with cost, if you set prices). Characters and pages are drawn only after **Confirm and draw**. Untick *Let me confirm the script first* when starting a production to run straight through, or set `SCRIPT_CONFIRMATION=false`.
+- **Checked before it starts.** A new production first sends one tiny request to each provider. If a required one fails, it does not start, and the reason is shown in plain words.
 
 ### Quality contracts
 
@@ -85,13 +88,13 @@ chmod +x run-web.sh         # once, if your checkout lost the executable bit
 
 In the workbench, open **Story library**, pick a story and start a production. Watch it on its production page. Downloads are named after the story, the production number, the episode and the version, for example `Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4`.
 
-`./run-web.sh --reset-db` starts over. It moves the old database and `outputs/` to `work/backups/<time>/`. Without API keys you can still browse the story library. A step that needs a missing provider stops with a plain-language explanation on the production page.
+`./run-web.sh --dev` reloads on code changes; plain `./run-web.sh` does not, so a `git pull` never restarts a running production. `./run-web.sh --reset-db` starts over. It moves the old database and `outputs/` to `work/backups/<time>/`. Without API keys you can still browse the story library. A step that needs a missing provider stops with a plain-language explanation on the production page.
 
 After `git pull`, restart `./run-web.sh`. If a production was interrupted, open it and press **Continue**: interrupted steps are queued again, and finished steps are kept.
 
 ### Configuration
 
-All settings live in `.env`. Most are read when a step starts, so an edit usually applies to the next step without a restart.
+All settings live in `.env`, and nowhere else. Most are read when a step starts, so an edit usually applies to the next step without a restart. The **Settings** page is read-only: it shows each setting's effective value and where it came from (keys only as set / not set), and **Check connections** sends one tiny real request to each provider and says what passed and how to fix what failed. Values that older versions saved from the settings page are listed there as no longer applied.
 
 | What | Variables | Needed? |
 |---|---|---|
@@ -101,17 +104,23 @@ All settings live in `.env`. Most are read when a step starts, so an edit usuall
 | Multimodal reviewer (character consistency) | `MULTIMODAL_BASE_URL`, `MULTIMODAL_MODEL`, `MULTIMODAL_API_KEY` | Recommended: without it pages are not reviewed |
 | Output limit for planning calls | `LLM_MAX_OUTPUT_TOKENS` (default 16000) | Lower it if your model rejects long outputs |
 | Parallelism | `IMAGE_CONCURRENCY` (default 3), `TTS_CONCURRENCY` (default 5) | Optional: set both to `1` for one step at a time |
+| Script review and preflight | `SCRIPT_CONFIRMATION` (default `true`), `PREFLIGHT_CHECK` (default `true`) | Optional |
+| Prices, for cost estimates | `PRICE_IMAGE`, `PRICE_TTS_PER_1K_CHARS`, `PRICE_REVIEW`, `PRICE_TEXT_PER_1K_TOKENS`, `PRICE_CURRENCY` | Optional: without them, counts are shown without money |
+
+Each production page shows the estimate next to what was actually used, from every provider call (images, narration characters, reviews, text tokens), with redraws listed separately. Steps waiting for a person, a script to confirm or a rejected page, are grouped under **Needs your decision** in the task center.
+
+When something fails, the production page says what happened, how to fix it and offers one button to continue. [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) lists every case; it is generated from the same catalog the page uses.
 
 Providers are OpenAI-compatible endpoints with `Authorization: Bearer`. The one exception is Google Cloud TTS, which uses its native API when `TTS_PROVIDER` points to it.
 
 ## Development
 
 ```bash
-pytest -n auto              # 1,000+ tests, provider calls mocked, network blocked
+pytest -n auto              # ~970 tests, provider calls mocked, network blocked
 ruff check . && ruff format --check .
 ```
 
-CI runs lint plus the test suite on Python 3.11, 3.12 and 3.13.
+CI runs lint plus the test suite on Python 3.11, 3.12 and 3.13. Provider clients are pinned by contract tests against responses shaped like each documented API (`tests/test_provider_contracts.py`; written from the API references, not recorded). After changing `workbench/issue_catalog.py`, run `python -m taletoon.workbench.troubleshooting_doc --write`.
 
 ```
 src/taletoon/
@@ -121,23 +130,20 @@ src/taletoon/
   multimodal/      multimodal review client
   llm/             chat client
   workbench/       background task runner (composed from per-domain mixins in task_runner/)
-  db/              SQLAlchemy models and repositories
-  api/             FastAPI routes and server-rendered workbench pages
+  db/              SQLAlchemy models and repositories (row_lock.py: safe shared JSON writes)
+  api/             FastAPI routes (fairy_tale/: one module per resource) and server-rendered pages
 migrations/        Alembic
 ```
 
 ## Roadmap
 
-[`docs/ROADMAP.md`](docs/ROADMAP.md) has the current plan from a first-principles review of the whole flow: four batches toward easy to start, little waste, recoverable and easy to change. Two decisions are already made:
-
-- The word-card picture-book line (绘本短视频) is being retired. Fairy-tale comics are the only production flow.
-- Script confirmation will be on by default. Production pauses after the storyboard, so a person can read the narration and see the estimated cost before any image is drawn.
+[`docs/ROADMAP.md`](docs/ROADMAP.md) records a first-principles review of the whole flow and the four batches that came out of it (easy to start, little waste, recoverable, easy to change). All four are done: the word-card picture-book line (绘本短视频) is retired, so fairy-tale comics are the only production flow, and script confirmation is on by default.
 
 ## Notes
 
 - The bundled texts in `story_library/seed_catalog/snapshots/` are public-domain editions from [Project Gutenberg](https://www.gutenberg.org/). Each file keeps its original Project Gutenberg header and license.
 - The workbench UI is in Simplified Chinese, because the target audience is Chinese-speaking families learning English. Narration can be bilingual.
-- Background tasks run in in-process threads with persisted, resumable production nodes. `WorkbenchTaskRunner` is composed from ten focused mixins (`workbench/task_runner/`), one per task family.
+- Background tasks run in in-process threads with persisted, resumable production nodes. `WorkbenchTaskRunner` is composed from nine focused mixins (`workbench/task_runner/`), one per task family.
 
 ## Related
 

@@ -13,8 +13,9 @@ TaleToon has one job: turn a chosen story into a bilingual video that is ready t
 
 ## Decisions
 
-- **The word-card picture-book line is retired.** The 绘本短视频 page, its routes, its task types and the older pipelines it uses will be removed. Fairy-tale comics are the only production flow.
-- **Script confirmation is on by default.** After the storyboard is generated, production pauses before any image is drawn. It can be switched off per production.
+- **The word-card picture-book line is retired.** The 绘本短视频 page, its routes, its task types and the older pipelines it used are removed. Fairy-tale comics are the only production flow.
+- **Script confirmation is on by default.** After the storyboard, production pauses before any image is drawn. It can be switched off per production, or with `SCRIPT_CONFIRMATION=false`.
+- **`.env` is the only configuration source.** The review proposed the reverse (the settings page owns the values, `.env` only seeds them). We chose `.env` instead: it is one file, it is never committed, and it cannot disagree with itself. The settings page became read-only, with each value's source and a *Check connections* button. Values older versions saved in the database are listed there as no longer applied, so nothing changes silently.
 
 ## What the review found
 
@@ -28,36 +29,41 @@ Most failures in real runs fell into a few groups:
 | A step dispatched twice; report entries lost; a stuck job with no visible cause | **Parallel work on in-process threads and SQLite** without one owner per job |
 | Errors such as "response is not an object" | **Errors are explained after the fact** by matching message text |
 
-## Batch 1: small changes, quick wins (P0)
+## Batch 1: small changes, quick wins (P0) — done
 
-- [ ] **No auto-reload by default.** `run-web.sh` currently runs uvicorn with `--reload`, so a `git pull` during a production restarts the server and interrupts paid steps. Plan: reload only with `./run-web.sh --dev`.
-- [ ] **Check connection and preflight.** Add a settings-page button that sends one tiny real request to each provider (text, image, TTS, multimodal) and lists what passed, what failed and how to fix it. A new production runs the same check first and does not start if a required provider fails.
-- [ ] **Simpler navigation.** The menu becomes Story library → Production → Task center → Settings. The word-card picture-book entry is removed. Image generation moves under a Tools group.
-- [x] **Documentation.** README gets a three-step quick start, a configuration table and this roadmap.
+- [x] **No auto-reload by default.** `./run-web.sh` no longer reloads on code changes, so a `git pull` cannot restart a production mid-step. `./run-web.sh --dev` turns reload on.
+- [x] **Check connection and preflight.** *Check connections* on the settings page sends one tiny real request to each provider (text and multimodal: a 64-token chat; image: list models, so nothing is drawn; narration: one word) and checks the canvas size and ffmpeg. A new production runs the same check first (cached for 30 minutes per configuration) and does not start if a required provider fails.
+- [x] **Simpler navigation.** Story library → Production → Task center → Settings, with image generation under *Tools*. The word-card entry is gone.
+- [x] **Documentation.** README has a three-step quick start, a configuration table and this roadmap.
 
-## Batch 2: script confirmation (P0, on by default)
+## Batch 2: script confirmation (P0, on by default) — done
 
-- [ ] After the storyboard, production pauses and shows:
-  - a narration-only read-through,
-  - the narration-only comprehension check (from `picturebook/story_clarity.py`),
-  - the estimated number of images and the cost.
+- [x] After the storyboard, production pauses at a `script_review` step and the production page shows:
+  - every narration line, episode by episode,
+  - the narration-only comprehension check,
+  - the estimated images, narration characters, reviews and cost.
 
-  Images are drawn only after confirmation. Production can also be set to run straight through.
+  **Confirm and draw** starts the paid steps; **Regenerate the script** plans the story again. Productions started before this change, or with the box unticked, run straight through.
 
-## Batch 3: experience (P1)
+## Batch 3: experience (P1) — done
 
-- [ ] **Typed provider errors.** Each provider client raises auth, quota, model-not-found, truncated, timeout or rate-limit errors, naming the provider. The issue catalog maps these codes instead of matching message text.
-- [ ] **Visible cost.** A price table in settings. Each production shows its estimated and actual cost, with redraws and retries listed separately.
-- [ ] **One configuration source.** Keys and models are managed on the settings page, and `.env` only seeds them. Each setting shows its effective value and where that value comes from.
-- [ ] **One "needs your decision" inbox.** The two-button pattern used for rejected pages extends to script confirmation and to going over budget. The task center lists everything that is waiting for a person.
+- [x] **Typed provider errors.** Each client tags its errors where they happen (`provider_errors.py`: provider plus auth, quota, rate limit, model, truncated, timeout, network, server). The issue catalog reads the tag first, so the page names the right model and the right fix instead of guessing from words.
+- [x] **Visible cost.** Optional `PRICE_*` settings. Every provider call records what it used (`provider_usage` table); each production shows the estimate next to actual use, with redraws listed separately.
+- [x] **One configuration source.** See *Decisions*: `.env` only, with each setting's effective value and source on the settings page.
+- [x] **One "needs your decision" inbox.** The task center groups everything waiting for a person (script review, rejected pages) under *Needs your decision*, each with a button that goes to it. A budget limit was not added: there is no spending cap to go over yet.
 
-## Batch 4: maintainability (P2)
+## Batch 4: maintainability (P2) — done
 
-- [ ] **Retire the old pipelines.** Delete the word-card picture-book line and the legacy `submit_*` paths: there are 17 today across three generations of pipelines. The production graph becomes the only way to make a video.
-- [ ] **Split the largest files.** Split `api/fairy_tale_routes.py` (about 2,400 lines) by resource, and `picturebook/video_composer.py` (about 2,100 lines) into timeline, render and packaging.
-- [ ] **Audit concurrent writes.** Every place that reads a whole JSON column, changes it and writes it back gets a row lock or per-entry rows, plus a concurrency test. Examples: delivery manifests and task results.
-- [ ] **Contract tests against real provider responses.** Recorded responses (without keys) cover header schemes, `finish_reason`, 429 and 5xx. The connection check doubles as a smoke test.
-- [ ] **Troubleshooting guide.** Generate it from `workbench/issue_catalog.py`, so the guide and the in-app explanations never disagree.
+- [x] **Retire the old pipelines.** The word-card line, the per-episode and page-retry workbench pipelines, and the helpers and tests that only served them are deleted (about 15,600 lines). The production graph is the only way to make a video.
+- [x] **Split the largest files.** `api/fairy_tale_routes.py` (2,440 lines) is now a facade over `api/fairy_tale/` (common, automatic, library, visual, story, jobs, delivery); the route table is identical. `picturebook/video_composer.py` (1,779 lines) is a facade over `video_render`, `video_timeline` and `video_packaging`.
+- [x] **Audit concurrent writes.** `db/row_lock.py` locks a row before its JSON column is read and rewritten. Used for delivery reports, delivery status, script confirmation, the automation checkpoint and asset-reuse policy. Column-level ORM updates were already safe. Tests run the writers in parallel, and fail if a lock is removed.
+- [x] **Provider contract tests.** `tests/test_provider_contracts.py` checks each client against responses shaped like its documented API: URL, auth header, body fields, `finish_reason`, retries on 429, and how 401/403/404/429/5xx are classified. These bodies are written from the API references, not recorded from real calls; the connection check is the live smoke test. They found one real bug: Google's per-minute 429 was reported as an empty account.
+- [x] **Troubleshooting guide.** [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) is generated from `workbench/issue_catalog.py`; a test fails if it is out of date or an issue has no example.
+
+## Next
+
+- A spending cap per production that pauses for a decision when the estimate is exceeded.
+- Record real provider responses (keys removed) to complement the documented-shape fixtures.
 
 ## Done recently (December 2026)
 
