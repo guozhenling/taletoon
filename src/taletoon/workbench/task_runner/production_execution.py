@@ -390,7 +390,7 @@ class ProductionExecutionMixin:
             session.query(PicturebookProductionNode).filter(
                 PicturebookProductionNode.parent_task_id == task_id,
                 PicturebookProductionNode.delivery_variant_id == english_variant_id,
-                PicturebookProductionNode.node_type.in_(("story_plan", "character_design")),
+                PicturebookProductionNode.node_type.in_(("story_plan", "script_review", "character_design")),
             ).update(
                 {
                     "status": "pending",
@@ -418,7 +418,7 @@ class ProductionExecutionMixin:
             node.node_key: node.status
             for node in session.query(PicturebookProductionNode)
             .filter_by(parent_task_id=task_id, delivery_variant_id=english_variant_id)
-            .filter(PicturebookProductionNode.node_type.in_(("story_plan", "character_design")))
+            .filter(PicturebookProductionNode.node_type.in_(("story_plan", "script_review", "character_design")))
             .all()
         }
         if any(preparation_statuses.get(node.node_key) != "succeeded" for node in preparation):
@@ -439,7 +439,7 @@ class ProductionExecutionMixin:
         dependency_replacements = {node.node_key.split(":", 1)[0]: node.node_key for node in preparation}
         media_nodes = []
         for node in nodes:
-            if node.node_type in {"story_plan", "character_design"}:
+            if node.node_type in {"story_plan", "script_review", "character_design"}:
                 continue
             media_nodes.append(
                 node.model_copy(

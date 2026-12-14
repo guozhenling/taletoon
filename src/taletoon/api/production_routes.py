@@ -59,6 +59,48 @@ def continue_production(task_id: str) -> dict:
     return _view(task_id)
 
 
+def _waiting_script_task(session, task_id: str) -> WorkbenchTask:
+    from taletoon.picturebook.script_review import confirmation_pending
+
+    task = session.query(WorkbenchTask).filter_by(task_id=task_id).one_or_none()
+    if task is None or task.task_type != PRODUCTION_TASK_TYPE:
+        raise HTTPException(status_code=404, detail="制作任务不存在")
+    if not confirmation_pending(dict(task.input_payload or {})):
+        raise HTTPException(status_code=409, detail="这次制作没有在等剧本确认")
+    return task
+
+
+@router.post("/picturebooks/productions/{task_id}/script/confirm", summary="确认剧本，开始画图")
+def confirm_script(task_id: str) -> dict:
+    from datetime import UTC, datetime
+
+    from taletoon.db.workbench_repositories import append_workbench_task_event
+
+    with session_scope(Settings().database_url) as session:
+        task = _waiting_script_task(session, task_id)
+        task.input_payload = {**dict(task.input_payload or {}), "script_confirmed_at": datetime.now(UTC).isoformat()}
+        append_workbench_task_event(session, task_id, "info", "story_plan", "剧本已确认，开始画图", {})
+    runner.retry_picturebook_production_job(task_id)
+    return _view(task_id)
+
+
+@router.post("/picturebooks/productions/{task_id}/script/regenerate", summary="重新生成剧本")
+def regenerate_script(task_id: str) -> dict:
+    from taletoon.db.models import StoryAdaptationRecord
+    from taletoon.db.workbench_repositories import append_workbench_task_event
+
+    with session_scope(Settings().database_url) as session:
+        task = _waiting_script_task(session, task_id)
+        project_id = str((task.input_payload or {}).get("project_id") or "")
+        # Retiring the current plan makes the next run plan the story again.
+        session.query(StoryAdaptationRecord).filter_by(project_id=project_id, is_current=True).update(
+            {"is_current": False}, synchronize_session=False
+        )
+        append_workbench_task_event(session, task_id, "info", "story_plan", "重新生成剧本", {})
+    runner.retry_picturebook_production_job(task_id)
+    return _view(task_id)
+
+
 def _rejected_page(task_id: str):
     with session_scope(Settings().database_url) as session:
         task = session.query(WorkbenchTask).filter_by(task_id=task_id).one_or_none()

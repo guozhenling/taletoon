@@ -38,7 +38,7 @@ PRODUCTION_TASK_TYPE = "picturebook_production_job"
 
 # (key, Chinese label, English label, node types)
 STAGES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
-    ("plan", "故事规划", "Story plan", ("story_plan", "localization_script", "localize_and_deliver")),
+    ("plan", "故事规划", "Story plan", ("story_plan", "script_review", "localization_script", "localize_and_deliver")),
     ("characters", "角色设定", "Characters", ("character_design",)),
     ("cover", "封面", "Cover", ("cover_generation",)),
     ("pages", "漫画页", "Comic pages", ("comic_page_image",)),
@@ -358,7 +358,14 @@ def _activity(events: list[WorkbenchTaskEvent], limit: int = 8) -> list[dict[str
                 kind, text, text_en = "done", f"{label}完成", f"{label_en} done"
             elif match.group("failed"):
                 issue = explain_failure(match.group("why"), node_type=node_type)
-                kind, text, text_en = "failed", f"{label}失败：{issue.title}", f"{label_en} failed: {issue.title_en}"
+                if issue.code == "script_review":
+                    kind, text, text_en = "decision", issue.title, issue.title_en
+                else:
+                    kind, text, text_en = (
+                        "failed",
+                        f"{label}失败：{issue.title}",
+                        f"{label_en} failed: {issue.title_en}",
+                    )
             else:
                 continue  # starts are implied by the headline
             last = rows[-1] if rows else None
@@ -459,6 +466,10 @@ def build_production_view(session, task_id: str, *, now: datetime | None = None,
     issue = _root_issue(task, nodes) if task.status not in {"succeeded", "cancelled"} else None
     if issue and issue.get("code") == "character_review_rejected":
         issue["review_decision"] = _review_decision(task, nodes)
+    if issue and issue.get("code") == "script_review":
+        from taletoon.picturebook.script_review import build_script_review
+
+        issue["script_review"] = build_script_review(session, str((task.input_payload or {}).get("project_id") or ""))
     state = _state(task, issue)
     stages = _stage_rows(nodes, task_running=state == "running")
     view: dict[str, Any] = {
@@ -468,7 +479,14 @@ def build_production_view(session, task_id: str, *, now: datetime | None = None,
         "kind_label_en": "Comic production",
         "story": _story(session, task),
         "state": state,
-        "headline": _headline(state, stages, issue),
+        "headline": _headline(state, stages, issue)
+        if not (issue and issue.get("code") == "script_review")
+        else {
+            "title": "剧本已写好，等你确认",
+            "title_en": "The script is ready for you",
+            "subtitle": "读一遍旁白，确认后才开始画图。",
+            "subtitle_en": "Read the narration; drawing starts once you confirm.",
+        },
         "progress": _progress(stages, state),
         "stages": stages,
         "issue": issue,

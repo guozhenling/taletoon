@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     # Before a production starts, check each provider with one tiny real request
     # (see provider_check). Turn off only for offline development and tests.
     preflight_check: bool = True
+    # Stop after the storyboard so a person reads the narration before images are paid for.
+    script_confirmation: bool = True
+    # Optional prices for the cost estimate and actual spend (see picturebook/cost.py).
+    price_image: float = 0.0
+    price_tts_per_1k_chars: float = 0.0
+    price_review: float = 0.0
+    price_text_per_1k_tokens: float = 0.0
+    price_currency: str = "USD"
     # Optional providers. Each is off until configured, so local planning and
     # tests never require credentials.
     multimodal_enabled: bool = False

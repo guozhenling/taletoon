@@ -406,6 +406,7 @@ def build_autonomous_preparation_graph(
 ) -> list[ProductionNode]:
     """Return real, dependency-ordered planning work for a fresh project."""
     story_key = f"story_plan:autonomous:{project_id}"
+    review_key = f"script_review:autonomous:{project_id}"
     return _validate_graph(
         [
             _make_node(
@@ -413,10 +414,18 @@ def build_autonomous_preparation_graph(
                 node_type="story_plan",
                 idempotency_key=f"{project_id}|autonomous|{delivery_variant_id}|story_plan|{settings_hash}",
             ),
+            # A person confirms the script here before any image is paid for
+            # (passes at once when the production did not ask for confirmation).
+            _make_node(
+                node_key=review_key,
+                node_type="script_review",
+                depends_on=(story_key,),
+                idempotency_key=f"{project_id}|autonomous|{delivery_variant_id}|script_review|{settings_hash}",
+            ),
             _make_node(
                 node_key=f"character_design:autonomous:{project_id}",
                 node_type="character_design",
-                depends_on=(story_key,),
+                depends_on=(review_key,),
                 idempotency_key=f"{project_id}|autonomous|{delivery_variant_id}|character_design|{settings_hash}",
             ),
         ]

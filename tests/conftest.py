@@ -135,8 +135,10 @@ def _reset_image_canvas(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_provider_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Production starts in tests do not run the real provider connection check."""
+    """Production starts in tests do not run the real provider connection check, and
+    run straight through unless a test asks for script confirmation."""
     monkeypatch.setenv("PREFLIGHT_CHECK", "false")
+    monkeypatch.setenv("SCRIPT_CONFIRMATION", "false")
 
 
 @pytest.fixture(autouse=True)

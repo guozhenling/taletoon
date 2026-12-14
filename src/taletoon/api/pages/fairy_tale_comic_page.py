@@ -88,6 +88,7 @@ _BODY = """
         </div>
       </details>
     </div>
+    <label class="checkbox-row"><input type="checkbox" id="ft-confirm-script" checked /> <span>写好剧本后先让我确认（推荐，确认前不会生成任何图片）</span></label>
     <div class="ft-actions"><button type="button" class="btn" id="ft-back-to-sources">返回故事列表</button><button type="button" class="btn primary" id="ft-submit-creation" disabled>开始创作</button></div>
   </section>
 
@@ -854,7 +855,7 @@ _JS = """
     if (state.submissionInFlight || !state.source || !voiceCatalogReady()) { if (!voiceCatalogReady()) setStatus('请先为英文和中文各选择一个配音音色。', 'error'); return; }
     const button = document.getElementById('ft-submit-creation'); state.submissionInFlight = true; button.disabled = true;
     const original = button.textContent; button.textContent = '正在提交创作任务…';
-    const body = { source_id: state.source.source_id, settings: creativeSettingsPayload() };
+    const body = { source_id: state.source.source_id, settings: creativeSettingsPayload(), confirm_script: document.getElementById('ft-confirm-script').checked };
     if (state.newProductionVersion) {
       body.new_production_version = true;
       body.idempotency_key = 'fairy-tale-remake:' + state.source.source_id + ':' + crypto.randomUUID();

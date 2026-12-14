@@ -412,8 +412,13 @@ class ProductionSubmissionMixin:
         idempotency_key: str | None = None,
         new_production_version: bool = False,
         target_page_numbers: list[int] | None = None,
+        confirm_script: bool = False,
     ) -> dict:
-        """Submit one idempotent bilingual production graph with frozen settings."""
+        """Submit one idempotent bilingual production graph with frozen settings.
+
+        ``confirm_script`` stops the job after the storyboard until a person
+        confirms the script (the API turns it on by default).
+        """
         from taletoon.picturebook.production_models import FairyTaleCreativeSettings
         from taletoon.picturebook.production_repositories import (
             assert_autonomous_submission_identity,
@@ -522,6 +527,7 @@ class ProductionSubmissionMixin:
                 "target_page_numbers": [int(page_no) for page_no in target_page_numbers or []],
                 "new_production_version": new_production_version,
                 "autonomous": True,
+                "confirm_script": bool(confirm_script),
             }
             create_workbench_task(
                 session,

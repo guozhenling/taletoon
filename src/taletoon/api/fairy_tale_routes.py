@@ -184,6 +184,8 @@ class AutonomousProductionRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=1)
     new_production_version: bool = False
     target_page_numbers: list[int] = Field(default_factory=list)
+    # Stop after the storyboard for a person to confirm the script; None means SCRIPT_CONFIRMATION.
+    confirm_script: bool | None = None
 
 
 class StoryDraftRequest(BaseModel):
@@ -1824,6 +1826,9 @@ def create_autonomous_fairy_tale_production(request: AutonomousProductionRequest
             idempotency_key=canonical_key,
             new_production_version=request.new_production_version,
             target_page_numbers=request.target_page_numbers,
+            confirm_script=(
+                request.confirm_script if request.confirm_script is not None else Settings().script_confirmation
+            ),
         )
     except AutonomousProductionIdempotencyConflictError as exc:
         raise _http_409(str(exc)) from exc

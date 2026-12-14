@@ -23,6 +23,8 @@ SHELL_EN: dict[str, str] = {
     "语言": "Language",
     "界面语言": "Interface language",
     "主导航": "Main navigation",
+    # production setup
+    "写好剧本后先让我确认（推荐，确认前不会生成任何图片）": "Let me confirm the script first (recommended; no image is made before you confirm)",
     # settings page
     "同时生成": "Parallel requests",
     "启用": "Enabled",

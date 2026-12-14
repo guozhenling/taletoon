@@ -31,6 +31,7 @@ class PlanningNodeHandlersMixin:
                 "planning_story": self._handle_confirmed_story_plan_node,
                 "planning_storyboard": self._handle_automatic_storyboard_planning_node,
                 "planning_comic_pages": self._handle_automatic_comic_page_planning_node,
+                "script_review": self._handle_script_review_node,
                 "character_design": self._handle_confirmed_character_design_node,
                 "localization_script": self._handle_localization_script_node,
                 "comic_page_image": self._handle_comic_page_image_node,
@@ -47,6 +48,17 @@ class PlanningNodeHandlersMixin:
                 "comic_page_quality_gate": self._handle_automatic_quality_gate_node,
             }
         )
+
+    def _handle_script_review_node(self, **context: Any) -> dict[str, Any]:
+        """Wait for a person to confirm the script; pass when confirmation is off or given."""
+        from taletoon.picturebook.script_review import ScriptReviewPending, confirmation_pending
+
+        with session_scope(self._database_url) as session:
+            task = _get_task(session, str(context["task_id"]))
+            payload = dict(task.input_payload or {}) if task is not None else {}
+        if confirmation_pending(payload):
+            raise ScriptReviewPending()
+        return {"artifact_ids": []}
 
     def _handle_confirmed_story_plan_node(self, **context: Any) -> dict[str, Any]:
         if not self._is_autonomous_production_task(str(context["task_id"])):

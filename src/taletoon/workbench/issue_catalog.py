@@ -231,6 +231,24 @@ def explain_failure(
             ],
             action=(ACTION_CONTINUE, ("重画这一页", "Redraw this page")),
         )
+    if "剧本已写好，等你确认" in text:
+        return _issue(
+            "script_review",
+            ("剧本已写好，等你确认", "The script is ready for you"),
+            (
+                "下面是视频会读出的全部旁白、只看旁白能否看懂的检查结果，以及预计的图片数量和费用。确认后才开始画角色和漫画页（花钱的步骤）。",
+                "Below is every line of narration the video will read, the narration-only comprehension check, and the "
+                "estimated images and cost. Characters and comic pages (the paid steps) start only after you confirm.",
+            ),
+            [
+                ("读一遍旁白，看故事是否讲清楚。", "Read the narration and check that the story makes sense."),
+                (
+                    "满意就点「确认，开始画图」；不满意就点「重新生成剧本」。",
+                    "If you are happy, choose “Confirm and draw”; otherwise choose “Regenerate the script”.",
+                ),
+            ],
+            action=(ACTION_NONE, ("", "")),
+        )
     if "被截断" in text or "llm_max_output_tokens" in lowered:
         return _issue(
             "model_output_truncated",

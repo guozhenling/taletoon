@@ -58,6 +58,12 @@ PRODUCTION_CSS = r"""
 .pv-issue ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--ink); }
 .pv-keep { font-size: 13px; line-height: 20px; color: var(--success) !important; }
 .pv-issue-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: 4px; }
+.pv-script { display: flex; flex-direction: column; gap: var(--space-3); }
+.pv-script-estimate { color: var(--ink) !important; }
+.pv-script-check { display: flex; flex-direction: column; gap: 4px; }
+.pv-script-lines { max-height: 360px; overflow: auto; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.pv-script-lines h3 { margin: var(--space-2) 0; font: 600 13px/20px var(--font-sans); color: var(--ink-muted); }
+.pv-script-lines ol { gap: 4px; }
 .pv-tech { margin: 0; padding: var(--space-4) var(--space-6); border-top: 1px solid var(--border); background: var(--surface-sunken); display: grid; grid-template-columns: auto 1fr; gap: 6px var(--space-4); font: 12px/18px var(--font-mono); color: var(--ink-muted); word-break: break-word; }
 .pv-tech dd { margin: 0; }
 .pv-grid { display: flex; flex-wrap: wrap; gap: var(--space-6); align-items: flex-start; }

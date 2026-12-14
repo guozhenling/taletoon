@@ -56,6 +56,15 @@ _BODY = """
           <a data-pv-review-link target="_blank" rel="noopener"><img data-pv-review-img alt="" style="width:100%;border-radius:6px;border:1px solid var(--border)" /></a>
           <figcaption class="hint" data-pv-review-caption></figcaption>
         </figure>
+        <div class="pv-script" data-pv-script hidden>
+          <p class="pv-script-estimate" data-pv-script-estimate></p>
+          <div class="pv-script-check" data-pv-script-check></div>
+          <div class="pv-script-lines" data-pv-script-lines></div>
+          <div class="pv-issue-actions">
+            <button type="button" class="btn primary" data-pv-script-confirm></button>
+            <button type="button" class="btn" data-pv-script-regenerate></button>
+          </div>
+        </div>
         <p class="pv-keep" data-pv-keep></p>
         <div class="pv-issue-actions">
           <button type="button" class="btn primary" data-pv-continue></button>
@@ -164,7 +173,7 @@ _JS = r"""
     var affected = $('[data-pv-issue-affected]');
     affected.hidden = !(waiting || []).length;
     affected.innerHTML = '<strong>' + esc(L('因此等待中的：', 'Waiting on this: ')) + '</strong>' + esc((waiting || []).join(L('、', ', ')));
-    $('[data-pv-issue-steps]').innerHTML = P.issueSteps(issue).concat([L('回到这里，点下面的按钮。', 'Come back and press the button below.')])
+    $('[data-pv-issue-steps]').innerHTML = P.issueSteps(issue).concat(issue.script_review ? [] : [L('回到这里，点下面的按钮。', 'Come back and press the button below.')])
       .filter(function(step, i, all){ return all.indexOf(step) === i; }).map(function(step){ return '<li>' + esc(step) + '</li>'; }).join('');
     var kept = (v.stages || []).filter(function(s){ return s.status === 'done'; }).length;
     $('[data-pv-keep]').textContent = kept ? L('已完成的 ' + kept + ' 个阶段会保留，不会重复收费。', 'The ' + kept + ' finished stages are kept and will not be paid for again.') : '';
@@ -178,6 +187,7 @@ _JS = r"""
       $('[data-pv-review-caption]').textContent = L('审核未通过的这一页（点开看大图）', 'The rejected page (open full size)');
       accept.textContent = L('这张可以，就用它', 'Use this page');
     }
+    renderScript(issue.script_review);
     $('[data-pv-settings]').hidden = !issue.settings_link;
     var toggle = $('[data-pv-tech-toggle]');
     toggle.textContent = techOpen ? L('收起技术详情', 'Hide technical details') : L('技术详情', 'Technical details');
@@ -186,6 +196,30 @@ _JS = r"""
     var info = issue.technical || {};
     tech.innerHTML = [['step', info.step], ['error', info.error], ['category', info.category], ['attempt', info.attempt != null ? info.attempt + '/' + info.max_attempts : ''], ['http', info.http_status], ['task', info.task_id]]
       .filter(function(r){ return r[1] !== undefined && r[1] !== null && r[1] !== ''; }).map(function(r){ return '<dt>' + r[0] + '</dt><dd>' + esc(r[1]) + '</dd>'; }).join('');
+  }
+
+  function renderScript(review) {
+    var box = $('[data-pv-script]');
+    box.hidden = !review;
+    if (!review) return;
+    var e = review.estimate || {};
+    var cost = e.priced && e.cost != null ? L('，预计费用约 ' + e.cost + ' ' + e.currency, ', about ' + e.cost + ' ' + e.currency) : '';
+    $('[data-pv-script-estimate]').textContent = L(
+      '确认后将生成：' + e.pages + ' 页漫画、共 ' + e.images + ' 张图片（含 ' + e.character_sheets + ' 张角色设定图和封面），约 ' + e.narration_chars + ' 字中英文配音' + cost + '。',
+      'After you confirm: ' + e.pages + ' comic pages, ' + e.images + ' images in all (including ' + e.character_sheets + ' character sheets and the covers), about ' + e.narration_chars + ' characters of English and Chinese narration' + cost + '.');
+    var c = review.comprehension || {};
+    var head = c.status === 'passed' ? L('✓ 只看旁白能看懂关键情节', '✓ The key reasoning is clear from the narration alone')
+      : c.status === 'failed' ? L('! 只看旁白还讲不清关键情节', '! The key reasoning is not clear from the narration alone')
+      : L('这个故事没有需要推理才能看懂的情节。', 'This story has no reasoning that needs checking.');
+    $('[data-pv-script-check]').innerHTML = '<strong>' + esc(head) + '</strong>' + (c.questions || []).map(function(q){
+      return '<div class="hint">' + esc(q.question) + ' → ' + esc(q.answer) + '</div>';
+    }).join('');
+    $('[data-pv-script-lines]').innerHTML = (review.episodes || []).map(function(ep){
+      return '<h3>' + esc(L('第 ' + ep.episode_no + ' 集', 'Episode ' + ep.episode_no)) + (ep.title ? ' · ' + esc(ep.title) : '') + '</h3><ol>' +
+        (ep.lines || []).map(function(line){ return '<li>' + esc(line.narration) + '</li>'; }).join('') + '</ol>';
+    }).join('');
+    $('[data-pv-script-confirm]').textContent = L('确认，开始画图', 'Confirm and draw');
+    $('[data-pv-script-regenerate]').textContent = L('重新生成剧本', 'Regenerate the script');
   }
 
   function renderActions(v) {
@@ -255,6 +289,8 @@ _JS = r"""
     act(decision ? 'pages/redraw' : 'continue', e.currentTarget);
   });
   $('[data-pv-accept-page]').addEventListener('click', function(e){ act('pages/accept', e.currentTarget); });
+  $('[data-pv-script-confirm]').addEventListener('click', function(e){ act('script/confirm', e.currentTarget); });
+  $('[data-pv-script-regenerate]').addEventListener('click', function(e){ act('script/regenerate', e.currentTarget); });
   $('[data-pv-pause]').addEventListener('click', function(e){ act('pause', e.currentTarget); });
   $('[data-pv-cancel]').addEventListener('click', function(e){
     if (!cancelArmed) { cancelArmed = true; renderActions(view); setTimeout(function(){ cancelArmed = false; if (view) renderActions(view); }, 4000); return; }
