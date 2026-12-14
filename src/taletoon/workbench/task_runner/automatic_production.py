@@ -536,10 +536,13 @@ class AutomaticProductionMixin:
 
     def _persist_automatic_state(self, task_id: str, state: Any, result_payload: dict[str, Any] | None = None) -> None:
         """Checkpoint the JSON automation contract across worker restarts."""
+        from taletoon.db.models import WorkbenchTask
+        from taletoon.db.row_lock import lock_row
         from taletoon.picturebook.fairy_tale_automation import dump_automation_task_snapshot
 
         with session_scope(self._database_url) as session:
-            task = _get_task(session, task_id)
+            # Pause/resume requests write this task too: lock before reading.
+            task = lock_row(session, WorkbenchTask, task_id=task_id)
             if task is None:
                 raise AutomaticTaskNotFoundError("自动生产任务不存在")
             input_payload = dict(task.input_payload or {})

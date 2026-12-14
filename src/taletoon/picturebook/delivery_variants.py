@@ -14,6 +14,7 @@ from taletoon.db.models import (
     PicturebookDeliveryVariant,
     PicturebookLocalizedSegment,
 )
+from taletoon.db.row_lock import merge_json
 from taletoon.picturebook.production_models import LocalizedSegment, ProductionConfigSnapshot
 from taletoon.picturebook.production_repositories import (
     create_delivery_variant as persist_delivery_variant,
@@ -204,6 +205,11 @@ def build_asset_reuse_manifest(session: Session, source_variant_id: str, target_
         "image_internal_text_policy": "retain",
         "regenerate_images": False,
     }
-    target.asset_reuse_policy_json = dict(target.asset_reuse_policy_json or {}) | manifest
-    session.flush()
+    merge_json(
+        session,
+        PicturebookDeliveryVariant,
+        "asset_reuse_policy_json",
+        manifest,
+        delivery_variant_id=target.delivery_variant_id,
+    )
     return manifest

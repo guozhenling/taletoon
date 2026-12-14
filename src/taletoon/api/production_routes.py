@@ -74,11 +74,18 @@ def _waiting_script_task(session, task_id: str) -> WorkbenchTask:
 def confirm_script(task_id: str) -> dict:
     from datetime import UTC, datetime
 
+    from taletoon.db.row_lock import merge_json
     from taletoon.db.workbench_repositories import append_workbench_task_event
 
     with session_scope(Settings().database_url) as session:
-        task = _waiting_script_task(session, task_id)
-        task.input_payload = {**dict(task.input_payload or {}), "script_confirmed_at": datetime.now(UTC).isoformat()}
+        _waiting_script_task(session, task_id)
+        merge_json(
+            session,
+            WorkbenchTask,
+            "input_payload",
+            {"script_confirmed_at": datetime.now(UTC).isoformat()},
+            task_id=task_id,
+        )
         append_workbench_task_event(session, task_id, "info", "story_plan", "剧本已确认，开始画图", {})
     runner.retry_picturebook_production_job(task_id)
     return _view(task_id)
