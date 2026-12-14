@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import shutil
-from typing import Any
-import zipfile
 
 from taletoon.picturebook.schemas import StoredPath
 
@@ -51,34 +48,3 @@ def write_project_file(project_id: str, relative_path: str, data: bytes) -> Stor
 
 def write_project_text(project_id: str, relative_path: str, text: str) -> StoredPath:
     return write_project_file(project_id, relative_path, text.encode("utf-8"))
-
-
-def copy_project_file(project_id: str, source_relative_path: str, target_relative_path: str) -> StoredPath:
-    project_dir = get_project_dir(project_id)
-    source = (project_dir / source_relative_path).resolve()
-    target = (project_dir / target_relative_path).resolve()
-    if project_dir not in source.parents or project_dir not in target.parents:
-        raise ValueError("Invalid picturebook asset path")
-    if not source.exists():
-        raise FileNotFoundError(source)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
-    return StoredPath(path=target, relative_path=str(target.relative_to(project_dir)))
-
-
-def write_manifest(project_id: str, manifest: dict[str, Any], filename: str = LEGACY_MANIFEST_FILENAME) -> StoredPath:
-    return write_project_text(
-        project_id,
-        filename,
-        json.dumps(manifest, ensure_ascii=False, indent=2),
-    )
-
-
-def build_asset_bundle(project_id: str, filename: str = LEGACY_BUNDLE_FILENAME) -> Path:
-    project_dir = get_project_dir(project_id)
-    zip_path = project_dir / filename
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(project_dir.rglob("*")):
-            if path.is_file() and path != zip_path:
-                archive.write(path, path.relative_to(project_dir))
-    return zip_path

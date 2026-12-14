@@ -1,14 +1,6 @@
 from __future__ import annotations
 
 from taletoon.api.pages.fairy_tale_comic_page import render_fairy_tale_comic_page
-from taletoon.api.pages.picturebooks_page import render_picturebooks_page
-
-
-def test_legacy_picturebooks_page_links_to_fairy_tale_workbench() -> None:
-    html = render_picturebooks_page({})
-
-    assert "/picturebooks/fairy-tale-comic/view" in html
-    assert "fairy_tale_comic_v2" not in html
 
 
 def test_ui_submits_exactly_one_autonomous_json_request() -> None:

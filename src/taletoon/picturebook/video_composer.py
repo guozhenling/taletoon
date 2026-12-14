@@ -5,12 +5,10 @@ from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 import json
-import math
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import wave
 
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy import select
@@ -39,15 +37,11 @@ from taletoon.picturebook.production_models import (
 )
 from taletoon.picturebook.repositories import (
     create_picturebook_asset,
-    get_picturebook_project,
-    latest_asset,
-    list_picturebook_pages,
 )
-from taletoon.picturebook.schemas import AssetType, PageStatus, ProjectStatus, VideoComposeSummary
+from taletoon.picturebook.schemas import AssetType
 from taletoon.picturebook.segment_frame import render_segment_frame
 from taletoon.picturebook.storage import write_project_file, write_project_text
 from taletoon.picturebook.tts_client import list_fairy_tale_variant_segments
-from taletoon.workbench.types import ProgressCallback, null_progress
 
 FfmpegRunner = Callable[[list[str]], None]
 
@@ -625,76 +619,6 @@ def _render_channel_intro_segment(
     return output_path
 
 
-def _target_video_size(aspect_ratio: str | None) -> tuple[int, int]:
-    if aspect_ratio == "1:1":
-        return (1080, 1080)
-    if aspect_ratio == "16:9":
-        return (1920, 1080)
-    return (1080, 1920)
-
-
-def _motion_profile(project) -> str:
-    if getattr(project, "generation_mode", None) == "story_narrative_v1":
-        return "storybook_gentle"
-    return "static"
-
-
-def _video_fps(motion_profile: str) -> int:
-    if motion_profile == "storybook_gentle":
-        return 30
-    return 25
-
-
-def _build_video_filter(
-    *,
-    image_input_index: int,
-    page_no: int,
-    width: int,
-    height: int,
-    duration_ms: int,
-    motion_profile: str,
-) -> str:
-    base = (
-        f"[{image_input_index}:v]"
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=white,"
-        "setsar=1"
-    )
-    if motion_profile == "storybook_gentle":
-        frame_count = max(1, math.ceil(duration_ms / 1000 * 30))
-        fade_out_start = max(duration_ms / 1000 - 0.15, 0)
-        return (
-            f"{base},zoompan="
-            f"z='min(zoom+0.0006,1.05)':"
-            f"x='iw*0.01':"
-            f"y='ih*0.01':"
-            f"d={frame_count}:"
-            f"s={width}x{height}:"
-            "fps=30,"
-            "fade=t=in:st=0:d=0.15,"
-            f"fade=t=out:st={fade_out_start:.3f}:d=0.15,"
-            f"format=yuv420p[v{page_no}]"
-        )
-    return f"{base},fps=25,format=yuv420p[v{page_no}]"
-
-
-def build_srt(pages) -> str:
-    cursor_ms = 0
-    blocks: list[str] = []
-    for index, page in enumerate(pages, start=1):
-        duration = page.duration_ms or 3000
-        start = _srt_time(cursor_ms)
-        end = _srt_time(cursor_ms + duration)
-        lines = [str(page.english_sentence or "").strip()]
-        chinese = str(getattr(page, "chinese_gloss", "") or "").strip()
-        if chinese:
-            lines.append(chinese)
-        caption = "\n".join(lines)
-        blocks.append(f"{index}\n{start} --> {end}\n{caption}\n")
-        cursor_ms += duration
-    return "\n".join(blocks)
-
-
 def _srt_time(ms: int) -> str:
     hours, rem = divmod(ms, 3_600_000)
     minutes, rem = divmod(rem, 60_000)
@@ -723,241 +647,6 @@ def _decode_process_output(output: bytes | str | None) -> str:
     if isinstance(output, bytes):
         return output.decode("utf-8", errors="replace").strip()
     return output.strip()
-
-
-def _probe_audio_duration_ms(path: Path) -> int | None:
-    if path.suffix.lower() == ".wav":
-        try:
-            with wave.open(str(path), "rb") as wav_file:
-                frames = wav_file.getnframes()
-                frame_rate = wav_file.getframerate()
-                if frame_rate > 0:
-                    return max(1, round(frames / frame_rate * 1000))
-        except (EOFError, wave.Error, OSError):
-            pass
-    if shutil.which("ffprobe") is None:
-        return None
-    try:
-        result = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "json",
-                str(path),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        duration = float(json.loads(result.stdout)["format"]["duration"])
-        return max(1, round(duration * 1000))
-    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-
-def compose_picturebook_video(
-    session,
-    *,
-    project_id: str,
-    subtitle_mode: str = "english_only",
-    bgm_asset_path: str | None = None,
-    voice_volume: float = 1.0,
-    bgm_volume: float = 0.18,
-    ffmpeg_runner: FfmpegRunner | None = None,
-    progress: ProgressCallback | None = None,
-    page_ids: list[str] | None = None,
-    output_relative_dir: str | None = None,
-) -> VideoComposeSummary:
-    project = get_picturebook_project(session, project_id)
-    if project is None:
-        raise ValueError("绘本项目不存在")
-    pages = list_picturebook_pages(session, project_id)
-    if not pages:
-        raise ValueError("绘本项目还没有分页脚本，请先生成分镜。")
-    # Episode-scoped production: only compose the pages belonging to this episode.
-    if page_ids:
-        wanted = set(page_ids)
-        pages = [page for page in pages if page.page_id in wanted]
-        if not pages:
-            raise ValueError("指定的集没有可合成的页面")
-    progress = progress or null_progress
-    target_width, target_height = _target_video_size(project.aspect_ratio)
-    motion_profile = _motion_profile(project)
-    fps = _video_fps(motion_profile)
-
-    progress("analyzing", "info", "正在生成绘本字幕文件", {"project_id": project_id, "pages": len(pages)})
-    prefix = output_relative_dir.strip("/") if output_relative_dir else ""
-    subtitle_relative_path = f"{prefix}/subtitles/subtitles.srt" if prefix else "subtitles/subtitles.srt"
-    subtitle = write_project_text(project_id, subtitle_relative_path, build_srt(pages))
-    subtitle_asset = create_picturebook_asset(
-        session,
-        project_id=project_id,
-        asset_type=AssetType.SUBTITLE,
-        path=str(subtitle.path),
-        mime_type="text/plain",
-        metadata={"subtitle_mode": subtitle_mode},
-    )
-    manifest_lines: list[str] = []
-    audio_manifest_lines: list[str] = []
-    total_duration_ms = 0
-    page_timings: list[dict[str, int]] = []
-    ffmpeg_inputs: list[str] = []
-    filter_parts: list[str] = []
-    concat_inputs: list[str] = []
-    for page in pages:
-        image_asset = latest_asset(
-            session,
-            project_id=project_id,
-            page_id=page.page_id,
-            asset_type=AssetType.IMAGE_WITH_TEXT,
-        )
-        if image_asset is None:
-            raise PicturebookVideoError(f"第 {page.page_no} 页缺少字幕图，请先生成图片。")
-        audio_asset = latest_asset(
-            session,
-            project_id=project_id,
-            page_id=page.page_id,
-            asset_type=AssetType.AUDIO,
-        )
-        if audio_asset is None:
-            raise PicturebookVideoError(f"第 {page.page_no} 页缺少英文配音，请先生成配音。")
-        image_path = Path(image_asset.path).resolve()
-        audio_path = Path(audio_asset.path).resolve()
-        duration_ms = _probe_audio_duration_ms(audio_path) or page.duration_ms or 3000
-        page.duration_ms = duration_ms
-        page_timings.append(
-            {
-                "page_no": page.page_no,
-                "start_ms": total_duration_ms,
-                "duration_ms": duration_ms,
-                "end_ms": total_duration_ms + duration_ms,
-            }
-        )
-        total_duration_ms += duration_ms
-        manifest_lines.append(f"file '{image_path}'")
-        manifest_lines.append(f"duration {duration_ms / 1000:.3f}")
-        audio_manifest_lines.append(f"file '{audio_path}'")
-        image_input_index = len(concat_inputs) * 2
-        audio_input_index = image_input_index + 1
-        if motion_profile == "storybook_gentle":
-            # zoompan expands one input frame to the requested frame count;
-            # looping the still image would multiply the page duration.
-            ffmpeg_inputs.extend(["-framerate", "1", "-i", str(image_path)])
-        else:
-            ffmpeg_inputs.extend(
-                ["-framerate", "1", "-loop", "1", "-t", f"{duration_ms / 1000:.3f}", "-i", str(image_path)]
-            )
-        ffmpeg_inputs.extend(["-i", str(audio_path)])
-        filter_parts.append(
-            _build_video_filter(
-                image_input_index=image_input_index,
-                page_no=page.page_no,
-                width=target_width,
-                height=target_height,
-                duration_ms=duration_ms,
-                motion_profile=motion_profile,
-            )
-        )
-        concat_inputs.append(f"[v{page.page_no}][{audio_input_index}:a]")
-    bgm_path: Path | None = None
-    bgm_input_index: int | None = None
-    bgm_applied = False
-    if bgm_asset_path:
-        bgm_path = Path(bgm_asset_path).resolve()
-        if bgm_path.exists():
-            bgm_input_index = len(concat_inputs) * 2
-            ffmpeg_inputs.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
-            bgm_applied = True
-        else:
-            progress(
-                "analyzing",
-                "warning",
-                "BGM 文件不存在，继续使用原始配音合成视频",
-                {"project_id": project_id, "bgm_asset_path": str(bgm_path)},
-            )
-            bgm_path = None
-    video_relative_dir = f"{prefix}/video" if prefix else "video"
-    write_project_text(project_id, f"{video_relative_dir}/concat.txt", "\n".join(manifest_lines) + "\n")
-    write_project_text(project_id, f"{video_relative_dir}/audio-concat.txt", "\n".join(audio_manifest_lines) + "\n")
-    video_path = Path("outputs") / "picturebooks" / project_id / video_relative_dir / "final.mp4"
-    runner = ffmpeg_runner or _run_ffmpeg
-    concat_filter = f"{''.join(concat_inputs)}concat=n={len(pages)}:v=1:a=1[v][voice]"
-    if bgm_applied and bgm_path is not None and bgm_input_index is not None:
-        duration_seconds = max(total_duration_ms / 1000, 0.1)
-        fade_out_start = max(duration_seconds - 0.5, 0)
-        audio_filters = [
-            concat_filter,
-            f"[voice]volume={voice_volume},aformat=channel_layouts=stereo[voice_stereo]",
-            (
-                f"[{bgm_input_index}:a]volume={bgm_volume},atrim=0:{duration_seconds:.3f},"
-                f"afade=t=in:st=0:d=0.4,afade=t=out:st={fade_out_start:.3f}:d=0.5,"
-                "aformat=channel_layouts=stereo[bgm]"
-            ),
-            "[voice_stereo][bgm]amix=inputs=2:duration=first:dropout_transition=0[a]",
-        ]
-    else:
-        audio_filters = [f"{''.join(concat_inputs)}concat=n={len(pages)}:v=1:a=1[v][a]"]
-    filter_complex = ";".join(filter_parts + audio_filters)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        *ffmpeg_inputs,
-        "-filter_complex",
-        filter_complex,
-        "-map",
-        "[v]",
-        "-map",
-        "[a]",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "aac",
-        "-pix_fmt",
-        "yuv420p",
-        str(video_path),
-    ]
-    progress("analyzing", "info", "正在调用 ffmpeg 合成静态绘本短视频", {"project_id": project_id})
-    runner(cmd)
-    if not video_path.exists():
-        video_path.parent.mkdir(parents=True, exist_ok=True)
-        video_path.write_bytes(b"")
-    asset = create_picturebook_asset(
-        session,
-        project_id=project_id,
-        asset_type=AssetType.VIDEO,
-        path=str(video_path),
-        mime_type="video/mp4",
-        provider="ffmpeg",
-        metadata={
-            "command": cmd,
-            "bgm_asset_path": str(bgm_path) if bgm_path else None,
-            "bgm_applied": bgm_applied,
-            "voice_volume": voice_volume,
-            "bgm_volume": bgm_volume if bgm_applied else None,
-            "audio_duration_ms": total_duration_ms,
-            "motion_profile": motion_profile,
-            "page_timings": page_timings,
-            "fps": fps,
-            "resolution": {"width": target_width, "height": target_height},
-        },
-    )
-    for page in pages:
-        page.status = PageStatus.VIDEO_READY.value
-    project.status = ProjectStatus.VIDEO_READY.value
-    project.final_video_path = str(video_path)
-    session.flush()
-    progress("analyzing", "success", "绘本短视频已合成", {"project_id": project_id, "video_path": str(video_path)})
-    return VideoComposeSummary(
-        project_id=project_id,
-        video_path=str(video_path),
-        subtitle_path=str(subtitle.path),
-        duration_ms=total_duration_ms,
-        asset_ids=[subtitle_asset.asset_id, asset.asset_id],
-    )
 
 
 def _coerce_variant_snapshot(

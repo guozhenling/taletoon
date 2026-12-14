@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from types import SimpleNamespace
-
 from pydantic import ValidationError
 import pytest
 
-from taletoon.picturebook.repositories import serialize_project
 from taletoon.picturebook.schemas import PicturebookCreateRequest, PicturebookPlanRequest
 
 
@@ -125,35 +121,3 @@ def test_target_duration_seconds_must_stay_in_supported_range(request_cls, durat
 
     with pytest.raises(ValidationError):
         request_cls(**kwargs)
-
-
-def test_serialize_project_backfills_defaults_for_legacy_rows_missing_new_fields() -> None:
-    legacy_row = SimpleNamespace(
-        project_id="pb_legacy",
-        title="旧绘本",
-        target_word="potato",
-        target_word_cn="土豆",
-        age_range="3-5",
-        template_id="object_intro_4_shots",
-        source_type="manual",
-        source_ref_id=None,
-        aspect_ratio="9:16",
-        status="draft",
-        character_bible=None,
-        style_bible=None,
-        safety_rules=None,
-        settings=None,
-        report_path=None,
-        final_video_path=None,
-        asset_bundle_path=None,
-        created_at=datetime(2026, 7, 26, tzinfo=UTC),
-        updated_at=datetime(2026, 7, 26, tzinfo=UTC),
-    )
-
-    payload = serialize_project(legacy_row)
-
-    assert payload["generation_mode"] == "legacy"
-    assert payload["source_report_ids"] == []
-    assert payload["primary_source_report_id"] is None
-    assert payload["story_brief"] == {}
-    assert payload["continuity_bible"] == {}

@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from taletoon.picturebook import quality
-from taletoon.picturebook.repositories import get_picturebook_project, list_picturebook_pages
-from taletoon.picturebook.schemas import PageStatus
+from taletoon.picturebook.repositories import get_picturebook_project
 
 
 class PicturebookQualityGateError(RuntimeError):
@@ -75,54 +73,9 @@ def merge_picturebook_event_details(
     return payload
 
 
-def retry_failed_pages(session, project_id: str, stage: str) -> list[str]:
-    pages = list_picturebook_pages(session, project_id)
-    if stage == "images":
-        return [
-            page.page_id
-            for page in pages
-            if page.status == PageStatus.FAILED.value and not getattr(page, "image_asset_id", None)
-        ]
-    if stage == "tts":
-        return [
-            page.page_id
-            for page in pages
-            if page.status == PageStatus.FAILED.value and not getattr(page, "audio_asset_id", None)
-        ]
-    return [page.page_id for page in pages if page.status == PageStatus.FAILED.value]
-
-
-def ensure_picturebook_quality_gate(session, project_id: str, *, stage: str) -> dict[str, Any]:
-    report = quality.run_project_quality_checks(session, project_id)
-    blocking_issues = [
-        issue
-        for issue in (
-            (report.get("continuity_issues") or [])
-            + (report.get("script_issues") or [])
-            + (report.get("prompt_issues") or [])
-            + (report.get("story_issues") or [])
-            + (report.get("character_issues") or [])
-            + (report.get("learning_alignment_issues") or [])
-            + (report.get("age_adaptation_issues") or [])
-        )
-        if issue.get("severity") == "error"
-    ]
-    if not blocking_issues:
-        return report
-    generation_mode = get_picturebook_generation_mode(session, project_id)
-    raise PicturebookQualityGateError(
-        project_id=project_id,
-        generation_mode=generation_mode,
-        stage=stage,
-        issues=blocking_issues,
-    )
-
-
 __all__ = [
     "PicturebookQualityGateError",
     "build_picturebook_event_details",
-    "ensure_picturebook_quality_gate",
     "get_picturebook_generation_mode",
     "merge_picturebook_event_details",
-    "retry_failed_pages",
 ]

@@ -14,14 +14,3 @@ from collections.abc import Callable
 
 # (stage, level, message, details) -> None
 ProgressCallback = Callable[[str, str, str, "dict | None"], None]
-
-
-def null_progress(
-    _stage: str,
-    _level: str,
-    _message: str,
-    _details: "dict | None" = None,
-    **_kwargs: object,
-) -> None:
-    """Default no-op progress sink used when no callback is supplied."""
-    return None

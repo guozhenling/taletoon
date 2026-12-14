@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import inspect
 import time
 from typing import Any
 
@@ -120,11 +119,3 @@ def _task_event_details(
         resolve_workbench_task_hierarchy(session, task_id),
         details,
     )
-
-
-def _worker_supports_keyword(worker: Any, keyword: str) -> bool:
-    try:
-        parameters = inspect.signature(worker).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(parameter.name == keyword or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)

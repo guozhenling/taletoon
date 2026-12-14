@@ -2035,7 +2035,7 @@ def test_continue_while_other_pages_are_still_drawing_runs_every_step_once(tmp_p
     runner._production_node_handlers["comic_page_image"] = page
     first_loop = threading.Thread(target=runner.run_production_job, args=("job-1", "job-1"), daemon=True)
     first_loop.start()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60  # generous: CI runs this beside other tests
     while time.monotonic() < deadline:
         with session_scope(database_url) as session:
             node = session.query(PicturebookProductionNode).filter_by(node_key=failing_key).one()

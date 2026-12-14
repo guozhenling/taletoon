@@ -231,23 +231,6 @@ def select_landscape_intro_scene(
     return max(pages, key=score)
 
 
-def _page(session, *, episode_id: str, visual_version_id: str, opening: bool = False) -> FairyTaleComicPage:
-    pages = session.scalars(
-        select(FairyTaleComicPage)
-        .where(
-            FairyTaleComicPage.episode_id == episode_id,
-            FairyTaleComicPage.visual_version_id == visual_version_id,
-            FairyTaleComicPage.status == "confirmed",
-        )
-        .order_by(FairyTaleComicPage.page_no.asc() if opening else FairyTaleComicPage.page_no.desc())
-    ).all()
-    if not pages:
-        raise CoverContractError("cover_scene_missing")
-    # The last confirmed scene is generally the highest available dramatic beat;
-    # its persisted character contract remains the authority.
-    return pages[0]
-
-
 def _render_with_copy(raw: bytes, *, size: tuple[int, int], image_format: str) -> bytes:
     with Image.open(BytesIO(raw)) as source:
         image = source.convert("RGB")

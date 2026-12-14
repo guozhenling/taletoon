@@ -35,19 +35,13 @@ from taletoon.picturebook.production_repositories import find_reusable_asset
 from taletoon.picturebook.repositories import (
     create_picturebook_asset,
     get_picturebook_project,
-    latest_asset,
-    list_picturebook_pages,
 )
 from taletoon.picturebook.schemas import (
     AssetType,
     AudioBytesResult,
-    PageStatus,
-    ProjectStatus,
-    TtsGenerationSummary,
 )
 from taletoon.picturebook.storage import write_project_file
 from taletoon.provider_errors import classify_http, tag
-from taletoon.workbench.types import ProgressCallback, null_progress
 
 TtsProvider = Callable[..., AudioBytesResult]
 FAIRY_TALE_CHINESE_NARRATION_PROMPT = "温柔亲切的成年女声，为小学儿童讲童话。"
@@ -70,65 +64,6 @@ def _is_retryable_sqlite_write_lock(session, exc: OperationalError) -> bool:
         return False
     message = str(exc).lower()
     return "database is locked" in message or "database schema is locked" in message
-
-
-def inspect_wav_silence(
-    audio_bytes: bytes, *, threshold: int = 240, minimum_ms: int = 900
-) -> dict[str, int | bool | str]:
-    """Detect harmful leading, trailing, and internal silence in WAV output.
-
-    Providers can return valid audio with a long silent region.  We only inspect
-    uncompressed WAV safely here; non-WAV output remains compatible and is marked
-    as not inspected rather than falsely rejected.
-    """
-    try:
-        with wave.open(BytesIO(audio_bytes), "rb") as wav_file:
-            rate = wav_file.getframerate()
-            channels = wav_file.getnchannels()
-            width = wav_file.getsampwidth()
-            if rate <= 0 or width not in (1, 2):
-                return {"inspected": False, "reason": "unsupported_wav_format"}
-            raw = wav_file.readframes(wav_file.getnframes())
-    except (EOFError, wave.Error):
-        return {"inspected": False, "reason": "not_wav"}
-
-    samples: list[int] = []
-    step = width * channels
-    for offset in range(0, len(raw) - step + 1, step):
-        values = []
-        for channel in range(channels):
-            start = offset + channel * width
-            values.append(
-                abs(
-                    int.from_bytes(raw[start : start + width], "little", signed=width == 2) - (128 if width == 1 else 0)
-                )
-            )
-        samples.append(max(values))
-    active = [index for index, value in enumerate(samples) if value > threshold]
-    if not active:
-        return {
-            "inspected": True,
-            "valid": False,
-            "reason": "all_silence",
-            "leading_silence_ms": len(samples) * 1000 // rate,
-            "trailing_silence_ms": 0,
-            "max_internal_silence_ms": 0,
-        }
-    leading = active[0] * 1000 // rate
-    trailing = (len(samples) - 1 - active[-1]) * 1000 // rate
-    max_gap = 0
-    last = active[0]
-    for current in active[1:]:
-        max_gap = max(max_gap, (current - last - 1) * 1000 // rate)
-        last = current
-    valid = leading <= minimum_ms and trailing <= minimum_ms and max_gap <= minimum_ms
-    return {
-        "inspected": True,
-        "valid": valid,
-        "leading_silence_ms": leading,
-        "trailing_silence_ms": trailing,
-        "max_internal_silence_ms": max_gap,
-    }
 
 
 def _is_mimo_chat_tts_config(base_url: str, model_name: str) -> bool:
@@ -394,123 +329,6 @@ def _invoke_tts_provider(
     if signature is not None and len(signature.parameters) >= 4:
         return provider(text, voice, speed, narration_prompt)
     return provider(text, voice, speed)
-
-
-def generate_picturebook_tts(
-    session,
-    *,
-    project_id: str,
-    page_ids: list[str] | None = None,
-    regenerate: bool = False,
-    voice: str = "alloy",
-    speed: float = 0.85,
-    provider: TtsProvider | None = None,
-    progress: ProgressCallback | None = None,
-    output_relative_dir: str | None = None,
-) -> TtsGenerationSummary:
-    project = get_picturebook_project(session, project_id)
-    if project is None:
-        raise ValueError("绘本项目不存在")
-    provider = provider or _default_tts_provider
-    progress = progress or null_progress
-    prefix = output_relative_dir.strip("/") if output_relative_dir else ""
-    effective_speed, narration_prompt = _resolve_tts_context(project, speed)
-    allowed_page_ids = set(page_ids or [])
-    summary = TtsGenerationSummary(project_id=project_id, voice=voice)
-    pages = list_picturebook_pages(session, project_id)
-    total_pages = len([page for page in pages if not allowed_page_ids or page.page_id in allowed_page_ids])
-    if total_pages == 0:
-        raise ValueError("绘本项目还没有可配音的分页脚本，请先生成分镜与 Prompt。")
-    for page in pages:
-        if allowed_page_ids and page.page_id not in allowed_page_ids:
-            continue
-        if (
-            not regenerate
-            and page.status != PageStatus.FAILED.value
-            and latest_asset(session, project_id=project_id, page_id=page.page_id, asset_type=AssetType.AUDIO)
-        ):
-            summary.skipped += 1
-            progress(
-                "analyzing",
-                "info",
-                f"跳过第 {page.page_no}/{total_pages} 页配音：已存在音频",
-                {"project_id": project_id, "page_id": page.page_id, "page_no": page.page_no},
-            )
-            continue
-        try:
-            progress(
-                "analyzing",
-                "info",
-                f"正在生成第 {page.page_no}/{total_pages} 页英文配音",
-                {"project_id": project_id, "page_id": page.page_id, "page_no": page.page_no, "voice": voice},
-            )
-            audio = _invoke_tts_provider(provider, page.tts_text, voice, effective_speed, narration_prompt)
-            quality = (
-                inspect_wav_silence(audio.audio_bytes)
-                if project.generation_mode == "fairy_tale_comic_v2"
-                else {"inspected": False, "reason": "not_fairy_tale_pipeline"}
-            )
-            # Retry once before accepting a damaged WAV. This keeps the retry scoped
-            # to the single page and prevents a silent page entering ffmpeg.
-            if quality.get("inspected") and not quality.get("valid"):
-                progress(
-                    "analyzing",
-                    "info",
-                    f"第 {page.page_no}/{total_pages} 页配音检测到异常静音，正在重试一次",
-                    {"project_id": project_id, "page_id": page.page_id, "audio_quality": quality},
-                )
-                audio = _invoke_tts_provider(provider, page.tts_text, voice, effective_speed, narration_prompt)
-                quality = inspect_wav_silence(audio.audio_bytes)
-                if quality.get("inspected") and not quality.get("valid"):
-                    raise TtsGenerationError(f"配音质量检查未通过：{quality}")
-            audio_dir = f"{prefix}/audio" if prefix else "audio"
-            stored = write_project_file(
-                project_id, f"{audio_dir}/page-{page.page_no:02d}{audio.extension}", audio.audio_bytes
-            )
-            asset = create_picturebook_asset(
-                session,
-                project_id=project_id,
-                page_id=page.page_id,
-                asset_type=AssetType.AUDIO,
-                path=str(stored.path),
-                mime_type=audio.mime_type,
-                provider="tts_provider",
-                prompt=page.tts_text,
-                metadata={
-                    "voice": voice,
-                    "speed": effective_speed,
-                    "duration_ms": audio.duration_ms,
-                    "voice_prompt": narration_prompt,
-                    "generation_mode": project.generation_mode,
-                    "audio_quality": quality,
-                },
-            )
-            page.audio_asset_id = asset.asset_id
-            page.duration_ms = audio.duration_ms
-            page.status = PageStatus.AUDIO_READY.value
-            summary.generated += 1
-            summary.asset_ids.append(asset.asset_id)
-            progress(
-                "analyzing",
-                "success",
-                f"第 {page.page_no}/{total_pages} 页配音已保存",
-                {"project_id": project_id, "page_id": page.page_id, "asset_id": asset.asset_id},
-            )
-        except (TtsGenerationError, ValueError, OSError) as exc:
-            page.status = PageStatus.FAILED.value
-            page.data = dict(page.data or {}, tts_error=str(exc))
-            summary.failed += 1
-            summary.failed_pages.append(page.page_no)
-            progress(
-                "analyzing",
-                "error",
-                f"第 {page.page_no}/{total_pages} 页配音失败：{exc}",
-                {"project_id": project_id, "page_id": page.page_id, "error": str(exc)},
-            )
-    if summary.generated:
-        project.status = ProjectStatus.AUDIO_READY.value
-    session.flush()
-    return summary
 
 
 def _coerce_production_snapshot(

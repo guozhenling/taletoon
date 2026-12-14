@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from io import BytesIO
-import math
 from pathlib import Path
 import re
 import subprocess
@@ -184,53 +183,6 @@ def trim_long_silence(
             )
     except (OSError, subprocess.SubprocessError, wave.Error, EOFError):
         return audio
-
-
-def _channel_music_wav(duration_ms: int) -> bytes:
-    """Create a short, original, no-lyrics music bed retained as channel asset v1."""
-    rate = 16_000
-    frames = max(1, rate * duration_ms // 1000)
-    output = BytesIO()
-    with wave.open(output, "wb") as stream:
-        stream.setnchannels(1)
-        stream.setsampwidth(2)
-        stream.setframerate(rate)
-        samples = bytearray()
-        for index in range(frames):
-            time = index / rate
-            envelope = min(1.0, time / 0.25, max(0.0, (duration_ms / 1000 - time) / 0.8))
-            sample = int(
-                2200 * envelope * (math.sin(2 * math.pi * 523.25 * time) + 0.35 * math.sin(2 * math.pi * 659.25 * time))
-            )
-            samples.extend(sample.to_bytes(2, "little", signed=True))
-        stream.writeframes(samples)
-    return output.getvalue()
-
-
-def ensure_channel_music_asset(session, *, project_id: str) -> str:
-    for asset in session.scalars(
-        select(PicturebookAsset).where(PicturebookAsset.project_id == project_id).order_by(PicturebookAsset.id.desc())
-    ).all():
-        if (asset.asset_metadata or {}).get("asset_role") == "channel_intro_music" and Path(asset.path).is_file():
-            return asset.asset_id
-    stored = write_project_file(
-        project_id, "channel-intro/v1/channel-music.wav", _channel_music_wav(MAX_CHANNEL_INTRO_DURATION_MS)
-    )
-    asset = create_picturebook_asset(
-        session,
-        project_id=project_id,
-        asset_type=AssetType.AUDIO,
-        path=str(stored.path),
-        mime_type="audio/wav",
-        provider="channel_music_synth",
-        prompt="original gentle no-lyrics children's channel intro music",
-        metadata={
-            "asset_role": "channel_intro_music",
-            "channel_intro_version": "v1",
-            "duration_ms": MAX_CHANNEL_INTRO_DURATION_MS,
-        },
-    )
-    return asset.asset_id
 
 
 @dataclass(frozen=True)

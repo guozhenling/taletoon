@@ -30,17 +30,12 @@ from taletoon.picturebook.comic_asset_repository import comic_asset_metadata, co
 from taletoon.picturebook.fairy_tale_reporting import record_fairy_tale_production_node_report
 from taletoon.picturebook.production_models import ProductionConfigSnapshot, normalize_delivery_config
 from taletoon.picturebook.production_repositories import find_reusable_asset, get_delivery_variant
-from taletoon.picturebook.prompt_builder import build_picturebook_image_prompt
 from taletoon.picturebook.repositories import (
     create_picturebook_asset,
     get_picturebook_project,
-    latest_asset,
-    list_picturebook_pages,
 )
-from taletoon.picturebook.schemas import AssetType, ImageGenerationSummary, PageStatus, ProjectStatus
+from taletoon.picturebook.schemas import AssetType
 from taletoon.picturebook.storage import get_project_dir, write_project_file
-from taletoon.picturebook.text_overlay import overlay_english_sentence, overlay_picturebook_subtitle
-from taletoon.workbench.types import ProgressCallback, null_progress
 
 ImageProvider = Callable[[str], bytes]
 PICTUREBOOK_IMAGE_TIMEOUT_SECONDS = 600
@@ -180,24 +175,6 @@ def resize_comic_image_without_crop(
     return output.getvalue()
 
 
-def _subtitle_style(project, page) -> dict:
-    page_style = (page.data or {}).get("subtitle_style") if isinstance(page.data, dict) else None
-    project_style = (project.style_bible or {}).get("subtitle_style") if isinstance(project.style_bible, dict) else None
-    if isinstance(project_style, dict):
-        return project_style
-    if isinstance(page_style, dict):
-        return page_style
-    if getattr(project, "generation_mode", "legacy") != "legacy":
-        return {"mode": "storybook_yellow_top_v1", "position": "top"}
-    return {"mode": "legacy_bottom_bar", "position": page.subtitle_position or "bottom"}
-
-
-def _image_size(image_bytes: bytes) -> dict[str, int]:
-    with Image.open(BytesIO(image_bytes)) as image:
-        width, height = image.size
-    return {"width": width, "height": height}
-
-
 def normalize_picturebook_frame(
     image_bytes: bytes,
     target_size: tuple[int, int] = _STORY_IMAGE_SIZE,
@@ -215,12 +192,6 @@ def normalize_picturebook_frame(
 
 
 _normalize_story_canvas = normalize_picturebook_frame
-
-
-def _should_normalize_story_canvas(project, subtitle_style: dict) -> bool:
-    generation_mode = getattr(project, "generation_mode", "legacy") or "legacy"
-    subtitle_mode = subtitle_style.get("mode", "legacy_bottom_bar")
-    return generation_mode != "legacy" and subtitle_mode != "legacy_bottom_bar"
 
 
 def _default_image_provider(prompt: str) -> bytes:
@@ -267,227 +238,6 @@ def _is_retryable_image_error(exc: Exception) -> bool:
     if isinstance(exc, ImageGenerationError) and any(f"HTTP {code}" in message for code in (400, 401, 403, 404, 429)):
         return False
     return False
-
-
-def generate_picturebook_images(
-    session,
-    *,
-    project_id: str,
-    page_ids: list[str] | None = None,
-    regenerate: bool = False,
-    provider: ImageProvider | None = None,
-    progress: ProgressCallback | None = None,
-    output_relative_dir: str | None = None,
-) -> ImageGenerationSummary:
-    project = get_picturebook_project(session, project_id)
-    if project is None:
-        raise ValueError("绘本项目不存在")
-    provider = provider or _default_image_provider
-    progress = progress or null_progress
-    prefix = output_relative_dir.strip("/") if output_relative_dir else ""
-    allowed_page_ids = set(page_ids or [])
-    summary = ImageGenerationSummary(project_id=project_id)
-    pages = list_picturebook_pages(session, project_id)
-    total_pages = len([page for page in pages if not allowed_page_ids or page.page_id in allowed_page_ids])
-    if total_pages == 0:
-        raise ValueError("绘本项目还没有可生成的分页脚本，请先生成分镜与 Prompt。")
-    for page in pages:
-        if allowed_page_ids and page.page_id not in allowed_page_ids:
-            continue
-        if (
-            not regenerate
-            and page.status != PageStatus.FAILED.value
-            and latest_asset(
-                session,
-                project_id=project_id,
-                page_id=page.page_id,
-                asset_type=AssetType.IMAGE_WITH_TEXT,
-            )
-        ):
-            summary.skipped += 1
-            progress(
-                "analyzing",
-                "info",
-                f"跳过第 {page.page_no}/{total_pages} 张图片：已存在字幕图",
-                {"project_id": project_id, "page_id": page.page_id, "page_no": page.page_no},
-            )
-            continue
-        attempts_used = 0
-        try:
-            prompt_bundle = build_picturebook_image_prompt(project, page)
-            prompt = prompt_bundle.provider_prompt
-            raw_bytes = None
-            attempts_used = 0
-            for attempt in range(1, PICTUREBOOK_IMAGE_MAX_ATTEMPTS + 1):
-                attempts_used = attempt
-                progress(
-                    "analyzing",
-                    "info",
-                    (
-                        f"正在生成第 {page.page_no}/{total_pages} 张绘本图片，"
-                        f"第 {attempt}/{PICTUREBOOK_IMAGE_MAX_ATTEMPTS} 次尝试，"
-                        f"单张超时 {PICTUREBOOK_IMAGE_TIMEOUT_SECONDS}s"
-                    ),
-                    {
-                        "project_id": project_id,
-                        "page_id": page.page_id,
-                        "page_no": page.page_no,
-                        "attempt": attempt,
-                        "max_attempts": PICTUREBOOK_IMAGE_MAX_ATTEMPTS,
-                    },
-                )
-                try:
-                    raw_bytes = provider(prompt)
-                    break
-                except Exception as exc:
-                    if attempt < PICTUREBOOK_IMAGE_MAX_ATTEMPTS and _is_retryable_image_error(exc):
-                        progress(
-                            "analyzing",
-                            "warning",
-                            f"第 {page.page_no}/{total_pages} 张图片生成失败：网络连接中断，将重试",
-                            {
-                                "project_id": project_id,
-                                "page_id": page.page_id,
-                                "page_no": page.page_no,
-                                "attempt": attempt,
-                                "error": str(exc),
-                            },
-                        )
-                        continue
-                    raise
-            if raw_bytes is None:
-                raise ImageGenerationError("图片生成失败：供应商未返回图片。")
-            progress(
-                "analyzing",
-                "info",
-                f"第 {page.page_no}/{total_pages} 张图片已返回，正在叠加英文句子",
-                {"project_id": project_id, "page_id": page.page_id, "page_no": page.page_no},
-            )
-            raw_size = _image_size(raw_bytes)
-            image_dir = f"{prefix}/images" if prefix else "images"
-            raw = write_project_file(project_id, f"{image_dir}/page-{page.page_no:02d}.png", raw_bytes)
-            subtitle_style = _subtitle_style(project, page)
-            raw_asset = create_picturebook_asset(
-                session,
-                project_id=project_id,
-                page_id=page.page_id,
-                asset_type=AssetType.IMAGE,
-                path=str(raw.path),
-                mime_type="image/png",
-                provider="image_provider",
-                prompt=prompt,
-                metadata={
-                    "generation_mode": getattr(project, "generation_mode", "legacy") or "legacy",
-                    "reference_report_ids": list(getattr(project, "source_report_ids", None) or []),
-                    "continuity_checks": dict((page.data or {}).get("continuity_checks") or {"status": "not_run"}),
-                    "provider_prompt_version": prompt_bundle.version,
-                    "prompt_sections": prompt_bundle.sections,
-                    "text_policy": prompt_bundle.text_policy,
-                    "page_no": page.page_no,
-                    "image_attempts": attempts_used,
-                    "image_size": raw_size,
-                    "normalized_story_image_size": {
-                        "width": _STORY_IMAGE_SIZE[0],
-                        "height": _STORY_IMAGE_SIZE[1],
-                    }
-                    if _should_normalize_story_canvas(project, subtitle_style)
-                    else raw_size,
-                },
-            )
-            overlay_source = (
-                _normalize_story_canvas(raw_bytes)
-                if _should_normalize_story_canvas(project, subtitle_style)
-                else raw_bytes
-            )
-            output_size = _image_size(overlay_source)
-            if subtitle_style.get("mode") == "bilingual_integrated":
-                text_bytes = overlay_picturebook_subtitle(
-                    overlay_source,
-                    english=page.english_sentence,
-                    chinese=page.chinese_gloss or "",
-                    style=subtitle_style,
-                )
-            elif subtitle_style.get("mode") == "storybook_yellow_top_v1":
-                text_bytes = overlay_picturebook_subtitle(
-                    overlay_source,
-                    english=page.english_sentence,
-                    chinese=page.chinese_gloss or "",
-                    style=subtitle_style,
-                )
-            else:
-                text_bytes = overlay_english_sentence(
-                    overlay_source,
-                    page.english_sentence,
-                    position=page.subtitle_position,
-                )
-            text = write_project_file(project_id, f"{image_dir}/page-{page.page_no:02d}-with-text.png", text_bytes)
-            text_asset = create_picturebook_asset(
-                session,
-                project_id=project_id,
-                page_id=page.page_id,
-                asset_type=AssetType.IMAGE_WITH_TEXT,
-                path=str(text.path),
-                mime_type="image/png",
-                provider="local_overlay",
-                prompt=page.english_sentence,
-                metadata={
-                    "generation_mode": getattr(project, "generation_mode", "legacy") or "legacy",
-                    "reference_report_ids": list(getattr(project, "source_report_ids", None) or []),
-                    "continuity_checks": dict((page.data or {}).get("continuity_checks") or {"status": "not_run"}),
-                    "raw_asset_id": raw_asset.asset_id,
-                    "subtitle_style": subtitle_style,
-                    "subtitle_mode": subtitle_style.get("mode", "legacy_bottom_bar"),
-                    "subtitle_english": page.english_sentence,
-                    "subtitle_chinese": page.chinese_gloss or "",
-                    "provider_prompt_version": prompt_bundle.version,
-                    "source_image_size": raw_size,
-                    "image_size": output_size,
-                },
-            )
-            page.data = dict(
-                page.data or {},
-                subtitle_style=subtitle_style,
-                provider_prompt_version=prompt_bundle.version,
-                generated_image_size=output_size,
-                raw_image_size=raw_size,
-            )
-            page.image_asset_id = text_asset.asset_id
-            page.status = PageStatus.IMAGE_READY.value
-            summary.generated += 1
-            summary.asset_ids.extend([raw_asset.asset_id, text_asset.asset_id])
-            progress(
-                "analyzing",
-                "success",
-                f"第 {page.page_no}/{total_pages} 张绘本图片已保存",
-                {"project_id": project_id, "page_id": page.page_id, "asset_id": text_asset.asset_id},
-            )
-        except Exception as exc:  # noqa: BLE001 - provider errors should mark page failure and continue
-            page.status = PageStatus.FAILED.value
-            page.data = dict(
-                page.data or {},
-                image_error=str(exc),
-                image_error_type=exc.__class__.__name__,
-                image_attempts=PICTUREBOOK_IMAGE_MAX_ATTEMPTS if _is_retryable_image_error(exc) else 1,
-            )
-            summary.failed += 1
-            summary.failed_pages.append(page.page_no)
-            progress(
-                "analyzing",
-                "error",
-                f"第 {page.page_no}/{total_pages} 张图片生成失败：{exc}",
-                {
-                    "project_id": project_id,
-                    "page_id": page.page_id,
-                    "page_no": page.page_no,
-                    "attempt": attempts_used or 1,
-                    "error_code": "image_generation_failed",
-                    "error": str(exc),
-                },
-            )
-    if summary.generated:
-        project.status = ProjectStatus.IMAGES_READY.value
-    session.flush()
-    return summary
 
 
 def _coerce_comic_snapshot(

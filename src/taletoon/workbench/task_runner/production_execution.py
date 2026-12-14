@@ -238,6 +238,12 @@ class ProductionExecutionMixin:
             for future in futures:
                 future.result()
 
+    def _picturebook_generation_mode(self, project_id: str) -> str:
+        from taletoon.picturebook.story_tasks import get_picturebook_generation_mode
+
+        with session_scope(self._database_url) as session:
+            return get_picturebook_generation_mode(session, project_id)
+
     def _run_picturebook_production_job(
         self,
         task_id: str,

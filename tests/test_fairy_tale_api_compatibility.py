@@ -4,8 +4,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from taletoon.api.fairy_tale_routes import router as fairy_tale_router
-from taletoon.api.picturebook_routes import router as picturebook_router
-from taletoon.api.workbench_routes import ComicEpisodePipelineRequest
 from taletoon.db.models import PicturebookDeliveryVariant, PicturebookProject
 from taletoon.db.session import session_scope
 from taletoon.picturebook.configuration import get_mode_config, validate_mode_payload
@@ -23,24 +21,7 @@ def _configure_env(monkeypatch, tmp_path) -> str:
 def _create_client() -> TestClient:
     app = FastAPI()
     app.include_router(fairy_tale_router)
-    app.include_router(picturebook_router)
     return TestClient(app)
-
-
-def test_legacy_story_preview_api_still_works(tmp_path, monkeypatch) -> None:
-    _configure_env(monkeypatch, tmp_path)
-    client = _create_client()
-    resp = client.post(
-        "/picturebooks/story-preview",
-        json={
-            "generation_mode": "story_narrative_v1",
-            "story_template_id": "three_little_pigs",
-            "target_word": "safe",
-            "age_range": "3-5",
-            "page_count": 7,
-        },
-    )
-    assert resp.status_code == 200, resp.text
 
 
 def test_mode_config_matrix_keeps_legacy_modes_and_adds_fairy_tale() -> None:
@@ -54,24 +35,6 @@ def test_mode_config_matrix_keeps_legacy_modes_and_adds_fairy_tale() -> None:
     ft = get_mode_config("fairy_tale_comic_v2")
     forbidden = {"target_word", "learning_pattern", "learning_vocabulary", "target_duration_seconds", "page_count"}
     assert forbidden.isdisjoint(ft.allowed_fields)
-
-
-def test_legacy_comic_episode_request_keeps_old_subtitle_fields() -> None:
-    request = ComicEpisodePipelineRequest(
-        project_id="project",
-        adaptation_id="adaptation",
-        visual_version_id="visual",
-        episode_no=1,
-        subtitle_mode="bilingual_burned_in",
-        subtitle_style="movie_bottom",
-        subtitle_position="bottom_safe",
-        subtitle_font_size="medium",
-    )
-
-    assert request.subtitle_mode == "bilingual"
-    assert request.subtitle_style == "movie_bottom"
-    assert request.subtitle_position == "bottom_safe"
-    assert request.subtitle_font_size == "medium"
 
 
 def test_validate_mode_payload_rejects_teaching_fields_for_fairy_tale() -> None:

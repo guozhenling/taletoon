@@ -954,35 +954,6 @@ def mark_node_paused(
     return record
 
 
-def reset_nodes_after_configuration_remediation(
-    session: Session,
-    *,
-    parent_task_id: str,
-    node_type: str,
-    reason: str,
-) -> list[PicturebookProductionNode]:
-    """Return configuration-blocked nodes to pending without discarding artifacts."""
-    nodes = (
-        session.execute(
-            select(PicturebookProductionNode)
-            .where(PicturebookProductionNode.parent_task_id == parent_task_id)
-            .where(PicturebookProductionNode.node_type == node_type)
-            .where(PicturebookProductionNode.status == ProductionNodeStatus.blocked.value)
-        )
-        .scalars()
-        .all()
-    )
-    for node in nodes:
-        if "缺少 API Key" not in str(node.blocked_reason or ""):
-            continue
-        node.status = ProductionNodeStatus.pending.value
-        node.attempt_no = 0
-        node.retryable = False
-        node.blocked_reason = reason
-    session.flush()
-    return nodes
-
-
 def reset_nodes_for_retry(
     session: Session,
     *,

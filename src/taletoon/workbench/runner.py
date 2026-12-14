@@ -34,14 +34,12 @@ from taletoon.workbench.errors import (
     _provider_diagnostic,  # noqa: F401 - public re-export
 )
 from taletoon.workbench.picturebook_support import (
-    _raise_if_picturebook_stage_failed,  # noqa: F401 - public re-export
     _validate_picturebook_project_ready,  # noqa: F401 - public re-export
 )
 from taletoon.workbench.task_runner.automatic_production import AutomaticProductionMixin
 from taletoon.workbench.task_runner.comic_tasks import ComicTasksMixin
 from taletoon.workbench.task_runner.core import TaskCoreMixin
 from taletoon.workbench.task_runner.media_nodes import MediaNodeHandlersMixin
-from taletoon.workbench.task_runner.picturebook_stages import PicturebookStagesMixin
 from taletoon.workbench.task_runner.planning_nodes import PlanningNodeHandlersMixin
 from taletoon.workbench.task_runner.production_control import ProductionControlMixin
 from taletoon.workbench.task_runner.production_execution import ProductionExecutionMixin
@@ -52,7 +50,6 @@ from taletoon.workbench.task_runner.story_planning import StoryPlanningMixin
 class WorkbenchTaskRunner(
     TaskCoreMixin,
     StoryPlanningMixin,
-    PicturebookStagesMixin,
     ComicTasksMixin,
     AutomaticProductionMixin,
     ProductionSubmissionMixin,

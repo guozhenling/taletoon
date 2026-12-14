@@ -106,21 +106,11 @@ def test_all_paths_inside_output_root(tmp_path, monkeypatch) -> None:
 
 
 def test_episode_output_namespace_is_version_and_episode_scoped(tmp_path, monkeypatch) -> None:
-    from taletoon.picturebook.video_composer import compose_picturebook_video
-
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "test")
     session = _session()
     try:
         adaptation_id = _confirmed(session, project_id="ft-video-layout")
-        # The composer reaches this injected runner only after images/audio exist; this asserts the
-        # public namespace contract without invoking ffmpeg.
-        from taletoon.picturebook.image_pipeline import generate_picturebook_images
-        from taletoon.picturebook.tts_client import generate_picturebook_tts
-
-        assert "output_relative_dir" in compose_picturebook_video.__code__.co_varnames
-        assert "output_relative_dir" in generate_picturebook_images.__code__.co_varnames
-        assert "output_relative_dir" in generate_picturebook_tts.__code__.co_varnames
         outputs = write_fairy_tale_outputs(session, project_id="ft-video-layout", adaptation_id=adaptation_id)
         assert "v1" in outputs["output_dir"]
         assert "ep1" in outputs["episode_report_paths"][1]

@@ -90,15 +90,6 @@ def test_stubbed_autonomous_job_completes_bilingual_delivery_branches_without_pr
     output_dir = tmp_path / "provider-artifacts"
     language_by_variant: dict[str, str] = {}
 
-    def unexpected_provider_call(*_args, **_kwargs):
-        raise AssertionError("automated E2E tests must not call a real provider")
-
-    from taletoon.picturebook import image_pipeline, tts_client, video_composer
-
-    monkeypatch.setattr(image_pipeline, "generate_picturebook_images", unexpected_provider_call)
-    monkeypatch.setattr(tts_client, "generate_picturebook_tts", unexpected_provider_call)
-    monkeypatch.setattr(video_composer, "compose_picturebook_video", unexpected_provider_call)
-
     def language_for(context: dict) -> str:
         variant_id = str(context["delivery_variant_id"])
         if variant_id not in language_by_variant:

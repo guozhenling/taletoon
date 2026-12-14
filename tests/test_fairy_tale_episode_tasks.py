@@ -94,43 +94,6 @@ def test_episode_production_ready_gate(tmp_path, monkeypatch) -> None:
         )
 
 
-def test_episode_pipeline_task_endpoint_rejects_unconfirmed(tmp_path, monkeypatch) -> None:
-    _configure_env(monkeypatch, tmp_path)
-    client = _client()
-    # no project / no confirmed plan -> endpoint should return an error (not 200 success that fires providers)
-    resp = client.post(
-        "/workbench/tasks/picturebook-episode-pipeline",
-        json={"project_id": "no-such", "adaptation_id": "no-such", "episode_no": 1},
-    )
-    assert resp.status_code in (400, 404, 409, 422)
-
-
-def test_episode_pipeline_task_submits_for_confirmed_without_real_providers(tmp_path, monkeypatch) -> None:
-    db = _configure_env(monkeypatch, tmp_path)
-    adaptation_id, ep_no, _ = _seed_confirmed_project(db)
-    client = _client()
-
-    # Stub the heavy provider workers so submission succeeds without real image/tts/ffmpeg calls.
-    from taletoon.workbench import runner as runner_mod
-
-    monkeypatch.setattr(runner_mod.WorkbenchTaskRunner, "_run_picturebook_images", lambda self, task_id, **kw: None)
-    monkeypatch.setattr(runner_mod.WorkbenchTaskRunner, "_run_picturebook_tts", lambda self, task_id, **kw: None)
-    monkeypatch.setattr(runner_mod.WorkbenchTaskRunner, "_run_picturebook_video", lambda self, task_id, **kw: None)
-    # bypass model-settings readiness checks (no image/tts model configured in tests)
-    monkeypatch.setattr(
-        "taletoon.workbench.picturebook_support._validate_picturebook_project_ready", lambda *a, **k: None
-    )
-
-    resp = client.post(
-        "/workbench/tasks/picturebook-episode-pipeline",
-        json={"project_id": "ft-ep-proj", "adaptation_id": adaptation_id, "episode_no": ep_no},
-    )
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["task_id"]
-    assert body.get("task_type") == "picturebook_episode_pipeline"
-
-
 def test_legacy_workbench_task_serialization_keeps_old_flat_shape(tmp_path, monkeypatch) -> None:
     db = _configure_env(monkeypatch, tmp_path)
     with session_scope(db) as session:
@@ -162,25 +125,3 @@ def test_legacy_workbench_task_serialization_keeps_old_flat_shape(tmp_path, monk
     assert serialized["warnings"][0]["message"] == "still readable"
     assert serialized["result_summary"]["persisted"]["episode_no"] == 1
     assert serialized["artifacts"]["episode_report_path"] == "/tmp/old-style/episode-report.md"
-
-
-def test_stale_hash_blocks_episode_pipeline(tmp_path, monkeypatch) -> None:
-    db = _configure_env(monkeypatch, tmp_path)
-    adaptation_id, ep_no, _ = _seed_confirmed_project(db)
-    # regenerate a newer plan (and confirm it) so the first confirmed one is now stale
-    with session_scope(db) as session:
-        draft = build_adaptation_draft(source_id="three_little_pigs", age_range="3-5", pacing_preference="serial")
-        plan = build_episode_plan(
-            draft,
-            pacing_preference="serial",
-            chat_json_fn=fairy_tale_planning_chat(draft, serial=True),
-        )
-        rec2 = create_story_adaptation(session, project_id="ft-ep-proj", draft=plan, plan_hash=compute_plan_hash(plan))
-        confirm_adaptation(session, rec2.adaptation_id)
-        session.flush()
-    client = _client()
-    resp = client.post(
-        "/workbench/tasks/picturebook-episode-pipeline",
-        json={"project_id": "ft-ep-proj", "adaptation_id": adaptation_id, "episode_no": ep_no, "plan_hash": "stale"},
-    )
-    assert resp.status_code in (400, 409)

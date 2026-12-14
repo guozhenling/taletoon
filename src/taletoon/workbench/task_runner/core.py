@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 import threading
 from typing import Any
 import uuid
@@ -232,36 +231,6 @@ class TaskCoreMixin:
             task = self.get_task(task_id)
             if task is None or task["persisted_status"] not in {"cancelled", "failed", "succeeded"}:
                 raise TaskCancellationError("关联任务未能安全停止，暂不能删除故事")
-
-    def _record_success(self, task_id: str, summary: dict, report_path: Path) -> None:
-        database_url = self._database_url
-        with session_scope(database_url) as session:
-            update_workbench_task(
-                session,
-                task_id,
-                status="succeeded",
-                stage=STAGE_COMPLETED,
-                progress_message="任务已完成",
-                result_payload=summary,
-                artifacts={
-                    "report_path": str(report_path),
-                    "report_name": report_path.name,
-                },
-                warnings=list(summary.get("warnings") or []),
-                finished_at=datetime.now(UTC),
-            )
-            append_workbench_task_event(
-                session,
-                task_id,
-                level="success",
-                stage=STAGE_COMPLETED,
-                message=f"报告已写入：{report_path}",
-                details=_task_event_details(
-                    session,
-                    task_id,
-                    {"report_artifact": str(report_path)},
-                ),
-            )
 
     def _record_failure(self, task_id: str, exc: Exception) -> None:
         database_url = self._database_url

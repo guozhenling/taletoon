@@ -130,11 +130,8 @@ def test_fairy_tale_comic_page_route_serves_html(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setenv("RAW_ARCHIVE_DIR", str(tmp_path / "raw"))
 
-    from taletoon.api.picturebook_routes import router as picturebook_router
-
     app = FastAPI()
     app.include_router(fairy_tale_router)
-    app.include_router(picturebook_router)
     client = TestClient(app)
 
     response = client.get("/picturebooks/fairy-tale-comic/view")

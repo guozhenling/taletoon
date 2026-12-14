@@ -19,7 +19,6 @@ from taletoon.api.ui.labels import STAGE_LABELS, TASK_STATUS_LABELS, TASK_TYPE_L
 PAGES = [
     "/picturebooks/fairy-tale-comic/view",
     "/story-library/view",
-    "/picturebooks/view",
     "/images/generate/view",
     "/settings/models/view",
     "/tasks/view",
