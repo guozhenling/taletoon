@@ -51,7 +51,8 @@ Production runs as a **dependency graph of persisted nodes** (`picturebook/produ
 LLM output is never trusted blindly:
 
 - **Source fidelity.** The plan carries a *fact contract* extracted from the source text, and every storyboard frame must cite the story beats it depicts.
-- **Character contracts.** Each frame declares which characters must appear and which must not. A multimodal model reviews the generated pages against the character reference sheets.
+- **Story clarity.** The finished video reads only the narration aloud, so the story logic has to live there. The planner reads the full source text and records each beat's *key details*: setup, clue, inference (with a question a viewer should be able to answer) and payoff. Storyboard frames must state these in their narration. A narration-only check then asks a model to answer those questions from the narration alone, rewrites the narration once if it cannot, and blocks the plan if the story still cannot be followed (`picturebook/story_clarity.py`).
+- **Character contracts.** Each frame declares which characters must appear and which must not. A multimodal model reviews every panel at full resolution against labelled character reference sheets. Identity problems (wrong character, missing character, wrong face or signature trait) fail the page. Pose, angle and lighting differences are only warnings. A page that is still rejected after one automatic redraw waits for a person: *Redraw this page* or *Use this page*.
 - **One view model per production.** `picturebook/production_view.py` turns the node graph into what a person needs: a state, a one-line headline, seven stages, the single root-cause issue (steps blocked only by an upstream failure count as waiting), pages, files and a short activity feed. `workbench/issue_catalog.py` explains known failures in plain language with fix steps and one action. The production page, task center and series page render that payload and hold no status logic of their own.
 - **Text tracks.** Bilingual subtitle and narration tracks are validated before audio is synthesised. For example, the English track may contain no CJK characters and no merged words, and no frame may be left without a subtitle.
 
@@ -68,21 +69,45 @@ Python 3.11+, FastAPI, SQLAlchemy 2 and Alembic, Pydantic v2, Pillow, and ffmpeg
 
 ## Quick start
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e '.[dev]'
-cp .env.example .env        # add API keys for the providers you want to use
+Three steps, from a fresh clone to the workbench:
 
-./run-web.sh                # http://127.0.0.1:8000  (API docs at /docs; PORT=… to change)
-./run-web.sh --reset-db     # start over: old DB + outputs/ moved to work/backups/<time>/
+```bash
+# 1. Install (Python 3.11+ and ffmpeg on your PATH)
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+
+# 2. Configure: copy the template, then fill in the keys described below
+cp .env.example .env
+
+# 3. Run
+chmod +x run-web.sh         # once, if your checkout lost the executable bit
+./run-web.sh                # opens http://127.0.0.1:8000  (PORT=… to change; API docs at /docs)
 ```
 
-`ffmpeg` must be on your `PATH` for video rendering. Without API keys you can still browse the story library and the workbench. A generation step that needs a missing provider fails with an explicit error on its node.
+In the workbench, open **Story library**, pick a story and start a production. Watch it on its production page. Downloads are named after the story, the production number, the episode and the version, for example `Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4`.
+
+`./run-web.sh --reset-db` starts over. It moves the old database and `outputs/` to `work/backups/<time>/`. Without API keys you can still browse the story library. A step that needs a missing provider stops with a plain-language explanation on the production page.
+
+After `git pull`, restart `./run-web.sh`. If a production was interrupted, open it and press **Continue**: interrupted steps are queued again, and finished steps are kept.
+
+### Configuration
+
+All settings live in `.env`. Most are read when a step starts, so an edit usually applies to the next step without a restart.
+
+| What | Variables | Needed? |
+|---|---|---|
+| Text model (planning, storyboard, checks) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Required |
+| Image model (character sheets, comic pages, cover) | `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY`, `IMAGE_CANVAS_SIZE` | Required |
+| Narration (OpenAI-compatible or Google Cloud TTS) | `TTS_PROVIDER`, `TTS_BASE_URL`, `TTS_MODEL`, `TTS_API_KEY` | Required |
+| Multimodal reviewer (character consistency) | `MULTIMODAL_BASE_URL`, `MULTIMODAL_MODEL`, `MULTIMODAL_API_KEY` | Recommended: without it pages are not reviewed |
+| Output limit for planning calls | `LLM_MAX_OUTPUT_TOKENS` (default 16000) | Lower it if your model rejects long outputs |
+| Parallelism | `IMAGE_CONCURRENCY` (default 3), `TTS_CONCURRENCY` (default 5) | Optional: set both to `1` for one step at a time |
+
+Providers are OpenAI-compatible endpoints with `Authorization: Bearer`. The one exception is Google Cloud TTS, which uses its native API when `TTS_PROVIDER` points to it.
 
 ## Development
 
 ```bash
-pytest -n auto              # ~930 tests, provider calls mocked, network blocked
+pytest -n auto              # 1,000+ tests, provider calls mocked, network blocked
 ruff check . && ruff format --check .
 ```
 
@@ -100,6 +125,13 @@ src/taletoon/
   api/             FastAPI routes and server-rendered workbench pages
 migrations/        Alembic
 ```
+
+## Roadmap
+
+[`docs/ROADMAP.md`](docs/ROADMAP.md) has the current plan from a first-principles review of the whole flow: four batches toward easy to start, little waste, recoverable and easy to change. Two decisions are already made:
+
+- The word-card picture-book line (绘本短视频) is being retired. Fairy-tale comics are the only production flow.
+- Script confirmation will be on by default. Production pauses after the storyboard, so a person can read the narration and see the estimated cost before any image is drawn.
 
 ## Notes
 
