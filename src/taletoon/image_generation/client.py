@@ -10,12 +10,14 @@ from urllib.parse import urlparse
 import urllib.request
 import uuid
 
+from taletoon import usage
 from taletoon.image_generation.schemas import (
     ALLOWED_IMAGE_SUFFIXES,
     MAX_UPLOAD_BYTES,
     ImageGenerationInput,
     ImageGenerationMode,
 )
+from taletoon.provider_errors import classify_http, tag
 
 
 class ImageGenerationError(RuntimeError):
@@ -180,9 +182,12 @@ def _mapped_http_error(code: int, body: str) -> str:
     error_type = ""
     try:
         payload = json.loads(body)
-        error = payload.get("error") or {}
-        message = str(error.get("message") or body)
-        error_type = str(error.get("type") or "")
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            message = str(error.get("message") or body)
+            error_type = str(error.get("type") or "")
+        elif isinstance(error, str):  # {"error": "bad key"}
+            message = error
     except json.JSONDecodeError:
         pass
     if "API_KEY_QUOTA_EXHAUSTED" in body or "额度已用完" in message:
@@ -210,9 +215,14 @@ def generate_image_bytes(request: ImageGenerationInput) -> list[bytes]:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise ImageGenerationError(_mapped_http_error(exc.code, body)) from exc
+        raise ImageGenerationError(
+            tag(_mapped_http_error(exc.code, body), "image", classify_http(exc.code, body))
+        ) from exc
     except urllib.error.URLError as exc:
-        raise ImageGenerationError(f"Could not reach image API: {exc}") from exc
+        kind = "timeout" if isinstance(exc.reason, TimeoutError) else "network"
+        raise ImageGenerationError(tag(f"Could not reach image API: {exc}", "image", kind)) from exc
     except TimeoutError as exc:
-        raise ImageGenerationError("Image API request timed out.") from exc
-    return _decode_response(data, timeout=request.timeout)
+        raise ImageGenerationError(tag("Image API request timed out.", "image", "timeout")) from exc
+    images = _decode_response(data, timeout=request.timeout)
+    usage.record("image", "images", len(images))
+    return images

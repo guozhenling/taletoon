@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from taletoon import usage
 from taletoon.db.session import session_scope
 from taletoon.db.workbench_repositories import (
     append_workbench_task_event,
@@ -530,7 +531,12 @@ class ProductionExecutionMixin:
 
         try:
             self._checkpoint_production_task(job_id, phase="before_external_call")
-            result = handler(**context)
+            with usage.collecting() as used:
+                try:
+                    result = handler(**context)
+                finally:
+                    # paid calls count whether the step then succeeds or not
+                    usage.flush(self._database_url, job_id, str(context["node_key"]), used)
         except TaskPausedError as exc:
             self._record_production_node_paused(
                 job_id,

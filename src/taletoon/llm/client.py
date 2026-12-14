@@ -19,7 +19,9 @@ from typing import Any
 
 import httpx
 
+from taletoon import usage
 from taletoon.config import Settings
+from taletoon.provider_errors import classify_http, tag
 
 
 class LLMError(RuntimeError):
@@ -150,10 +152,15 @@ def chat(
                 max_retries=max_retries,
                 transport=transport,
             )
+    except httpx.HTTPStatusError as exc:
+        kind = classify_http(exc.response.status_code, exc.response.text)
+        raise LLMError(tag(f"LLM 请求失败：{exc}", "text", kind)) from exc
+    except httpx.TimeoutException as exc:
+        raise LLMError(tag(f"LLM 请求失败：{exc}", "text", "timeout")) from exc
     except httpx.HTTPError as exc:
-        raise LLMError(f"LLM 请求失败：{exc}") from exc
+        raise LLMError(tag(f"LLM 请求失败：{exc}", "text", "network")) from exc
     except ValueError as exc:
-        raise LLMError(f"LLM 返回非 JSON：{exc}") from exc
+        raise LLMError(tag(f"LLM 返回非 JSON：{exc}", "text", "bad_response")) from exc
 
     try:
         content = data["choices"][0]["message"]["content"]
@@ -161,11 +168,16 @@ def chat(
         raise LLMError(f"LLM 响应结构异常：{data!r}") from exc
     if (data["choices"][0] or {}).get("finish_reason") == "length":
         raise LLMError(
-            f"模型输出达到长度上限被截断（max_tokens={max_tokens}）。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。"
+            tag(
+                f"模型输出达到长度上限被截断（max_tokens={max_tokens}）。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。",
+                "text",
+                "truncated",
+            )
         )
 
     if not content:
         raise LLMError("LLM 返回空内容（请检查 max_tokens 是否充足）")
+    usage.record("text", "text_tokens", (data.get("usage") or {}).get("total_tokens") or 0)
     return content
 
 
@@ -244,6 +256,10 @@ def _extract_json(text: str) -> Any:
                 # The answer is an object that never closes: it was cut off.
                 # Do not hand back an inner array as if it were the whole answer.
                 raise LLMError(
-                    "模型返回的 JSON 不完整，输出可能被截断。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。"
+                    tag(
+                        "模型返回的 JSON 不完整，输出可能被截断。可以在 .env 调大 LLM_MAX_OUTPUT_TOKENS 后重试。",
+                        "text",
+                        "truncated",
+                    )
                 )
     raise LLMError(f"响应中未找到可用 JSON，原文前 200 字：{text[:200]!r}")

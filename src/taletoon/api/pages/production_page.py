@@ -98,6 +98,11 @@ _BODY = """
           <p class="hint" data-pv-adjust-status aria-live="polite"></p>
         </details>
       </section>
+      <section class="pv-card" data-pv-cost-card hidden>
+        <header><h2 data-pv-cost-title></h2></header>
+        <dl class="pv-setup" data-pv-cost></dl>
+        <p class="hint" data-pv-cost-hint style="padding:0 var(--space-5) var(--space-4)"></p>
+      </section>
       <section class="pv-card">
         <header><h2 data-pv-activity-title></h2><a href="/tasks/view" data-pv-all-tasks></a></header>
         <ol class="pv-feed" data-pv-activity></ol>
@@ -161,6 +166,7 @@ _JS = r"""
     renderOutputs(v);
     renderActivity(v.activity || []);
     $('[data-pv-setup]').innerHTML = (v.setup || []).map(function(row){ return '<dt>' + esc(L(row.label, row.label_en)) + '</dt><dd>' + esc(row.value) + '</dd>'; }).join('');
+    renderCost(v.cost);
   }
 
   function renderIssue(v) {
@@ -196,6 +202,22 @@ _JS = r"""
     var info = issue.technical || {};
     tech.innerHTML = [['step', info.step], ['error', info.error], ['category', info.category], ['attempt', info.attempt != null ? info.attempt + '/' + info.max_attempts : ''], ['http', info.http_status], ['task', info.task_id]]
       .filter(function(r){ return r[1] !== undefined && r[1] !== null && r[1] !== ''; }).map(function(r){ return '<dt>' + r[0] + '</dt><dd>' + esc(r[1]) + '</dd>'; }).join('');
+  }
+
+  function renderCost(cost) {
+    var card = $('[data-pv-cost-card]');
+    card.hidden = !cost || (!cost.estimate && !cost.actual.images && !cost.actual.tts_chars && !cost.actual.text_tokens);
+    if (card.hidden) return;
+    $('[data-pv-cost-title]').textContent = L('费用', 'Cost');
+    var money = function(value){ return value == null ? '' : ' · ≈ ' + value + ' ' + cost.currency; };
+    var rows = [];
+    var e = cost.estimate;
+    if (e) rows.push([L('预计', 'Estimated'), L(e.images + ' 张图片 · ' + e.narration_chars + ' 字配音 · ' + e.reviews + ' 次审核', e.images + ' images · ' + e.narration_chars + ' narration chars · ' + e.reviews + ' reviews') + money(e.cost)]);
+    var a = cost.actual;
+    rows.push([L('已用', 'Used so far'), L(a.images + ' 张图片 · ' + a.tts_chars + ' 字配音 · ' + a.reviews + ' 次审核 · ' + a.text_tokens + ' 个文字 token', a.images + ' images · ' + a.tts_chars + ' narration chars · ' + a.reviews + ' reviews · ' + a.text_tokens + ' text tokens') + money(a.cost)]);
+    if (a.extra_images) rows.push([L('其中重画/重试', 'Redraws/retries'), L(a.extra_images + ' 张图片', a.extra_images + ' images')]);
+    $('[data-pv-cost]').innerHTML = rows.map(function(r){ return '<dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd>'; }).join('');
+    $('[data-pv-cost-hint]').textContent = cost.priced ? '' : L('在 .env 设置 PRICE_IMAGE 等单价后，这里会显示金额。', 'Set PRICE_IMAGE and the other prices in .env to see amounts here.');
   }
 
   function renderScript(review) {

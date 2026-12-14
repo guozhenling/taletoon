@@ -27,6 +27,7 @@ def test_metadata_matches_schema_tables():
         "picturebook_pages",
         "picturebook_production_nodes",
         "picturebook_projects",
+        "provider_usage",
         "story_adaptations",
         "story_episodes",
         "story_library_documents",

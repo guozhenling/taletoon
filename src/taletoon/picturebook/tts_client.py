@@ -13,6 +13,7 @@ import wave
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
+from taletoon import usage
 from taletoon.db.models import (
     FairyTaleComicPage,
     FairyTaleComicPanel,
@@ -45,6 +46,7 @@ from taletoon.picturebook.schemas import (
     TtsGenerationSummary,
 )
 from taletoon.picturebook.storage import write_project_file
+from taletoon.provider_errors import classify_http, tag
 from taletoon.workbench.types import ProgressCallback, null_progress
 
 TtsProvider = Callable[..., AudioBytesResult]
@@ -303,6 +305,17 @@ def _default_tts_provider(
     speed: float,
     narration_prompt: str | None = None,
 ) -> AudioBytesResult:
+    result = _call_tts_provider(text, voice, speed, narration_prompt)
+    usage.record("tts", "tts_chars", len(text))
+    return result
+
+
+def _call_tts_provider(
+    text: str,
+    voice: str,
+    speed: float,
+    narration_prompt: str | None = None,
+) -> AudioBytesResult:
     config = resolve_provider_runtime_config("tts")
     if not config.api_key:
         raise TtsGenerationError("TTS 模型缺少 API Key，请在 .env 配置 TTS_API_KEY 或 OPENAI_API_KEY。")
@@ -311,17 +324,21 @@ def _default_tts_provider(
             return _call_google_tts(text, voice, speed, config)
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise TtsGenerationError(f"HTTP {exc.code} from Google TTS: {body}") from exc
+            raise TtsGenerationError(
+                tag(f"HTTP {exc.code} from Google TTS: {body}", "tts", classify_http(exc.code, body))
+            ) from exc
         except urllib.error.URLError as exc:
-            raise TtsGenerationError(f"Could not reach Google TTS: {exc}") from exc
+            raise TtsGenerationError(tag(f"Could not reach Google TTS: {exc}", "tts", "network")) from exc
     if _is_mimo_chat_tts_config(config.base_url, config.model_name):
         try:
             return _call_mimo_chat_tts(text, voice, speed, config, narration_prompt)
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
-            raise TtsGenerationError(f"HTTP {exc.code} from TTS API: {body}") from exc
+            raise TtsGenerationError(
+                tag(f"HTTP {exc.code} from TTS API: {body}", "tts", classify_http(exc.code, body))
+            ) from exc
         except urllib.error.URLError as exc:
-            raise TtsGenerationError(f"Could not reach TTS API: {exc}") from exc
+            raise TtsGenerationError(tag(f"Could not reach TTS API: {exc}", "tts", "network")) from exc
     payload = {
         "model": config.model_name,
         "input": text,
@@ -340,9 +357,11 @@ def _default_tts_provider(
             return AudioBytesResult(audio_bytes=response.read(), duration_ms=max(1200, len(text) * 95))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise TtsGenerationError(f"HTTP {exc.code} from TTS API: {body}") from exc
+        raise TtsGenerationError(
+            tag(f"HTTP {exc.code} from TTS API: {body}", "tts", classify_http(exc.code, body))
+        ) from exc
     except urllib.error.URLError as exc:
-        raise TtsGenerationError(f"Could not reach TTS API: {exc}") from exc
+        raise TtsGenerationError(tag(f"Could not reach TTS API: {exc}", "tts", "network")) from exc
 
 
 def _resolve_tts_context(project, requested_speed: float) -> tuple[float, str | None]:

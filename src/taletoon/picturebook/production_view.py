@@ -452,6 +452,31 @@ def _review_decision(task: WorkbenchTask, nodes: list[PicturebookProductionNode]
     }
 
 
+def _cost(session, task: WorkbenchTask) -> dict[str, Any]:
+    """Expected spend for the plan, spend so far, and how much of it was redraws or retries."""
+    from taletoon import usage
+    from taletoon.picturebook.cost import actual_cost, prices
+    from taletoon.picturebook.script_review import build_script_review
+
+    review = build_script_review(session, str((task.input_payload or {}).get("project_id") or ""))
+    estimate = review["estimate"] if review else None
+    used = usage.totals(session, task.task_id)
+    extra_images = max(0, int(used.get("images", 0)) - int(estimate["images"])) if estimate else 0
+    return {
+        "estimate": estimate,
+        "actual": {
+            "images": int(used.get("images", 0)),
+            "tts_chars": int(used.get("tts_chars", 0)),
+            "reviews": int(used.get("reviews", 0)),
+            "text_tokens": int(used.get("text_tokens", 0)),
+            "extra_images": extra_images,
+            "cost": actual_cost(used),
+        },
+        "currency": prices().currency,
+        "priced": prices().any,
+    }
+
+
 def build_production_view(session, task_id: str, *, now: datetime | None = None, detail: bool = True) -> dict[str, Any]:
     """The production page's whole payload. ``detail=False`` skips pages, outputs and activity."""
     task = session.query(WorkbenchTask).filter_by(task_id=task_id).one_or_none()
@@ -514,6 +539,7 @@ def build_production_view(session, task_id: str, *, now: datetime | None = None,
         )
         view.update(
             {
+                "cost": _cost(session, task),
                 "pages": _pages(nodes),
                 "outputs": _outputs(nodes),
                 "activity": _activity(list(reversed(events))),

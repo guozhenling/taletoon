@@ -61,10 +61,19 @@ def _link(task: WorkbenchTask) -> str:
     return f"/tasks/view?task={task.task_id}"
 
 
+# Issues that are a choice for a person, not a fault: they go to the "needs your decision" inbox.
+DECISIONS = {
+    "script_review": ("确认剧本", "Confirm the script"),
+    "character_review_rejected": ("决定一页审核未通过的漫画", "Decide on a rejected page"),
+}
+
+
 def summarize_task(session, task: WorkbenchTask, *, now: datetime | None = None) -> dict[str, Any]:
     if task.task_type == PRODUCTION_TASK_TYPE:
         view = build_production_view(session, task.task_id, now=now, detail=False)
+        decision = DECISIONS.get(str((view["issue"] or {}).get("code") or ""))
         return {
+            "decision": {"label": decision[0], "label_en": decision[1]} if decision else None,
             "task_id": view["task_id"],
             "kind": "production",
             "kind_label": view["kind_label"],
@@ -104,6 +113,7 @@ def summarize_task(session, task: WorkbenchTask, *, now: datetime | None = None)
     title, title_en = _story_title(session, task)
     kind_label = TASK_TYPE_LABELS.get(task.task_type, task.task_type)
     return {
+        "decision": None,
         "task_id": task.task_id,
         "kind": task.task_type,
         "kind_label": kind_label,
@@ -159,7 +169,8 @@ def list_task_summaries(session, *, limit: int = 60, now: datetime | None = None
             seen.add(subject)
         rows.append(row)
     groups = {
-        "attention": [row for row in rows if row["state"] in {"attention", "paused"}],
+        "decisions": [row for row in rows if row["state"] == "attention" and row.get("decision")],
+        "attention": [row for row in rows if row["state"] in {"attention", "paused"} and not row.get("decision")],
         "running": [row for row in rows if row["state"] == "running"],
         "history": [row for row in rows if row["state"] in {"done", "cancelled", "superseded"}],
     }

@@ -18,6 +18,8 @@ import json
 import re
 from typing import Any
 
+from taletoon import provider_errors
+
 SETTINGS_URL = "/settings/models/view"
 
 # What the primary button does.
@@ -126,11 +128,18 @@ def explain_failure(
     task_type: str | None = None,
 ) -> Issue:
     """Map a raw failure to an ``Issue`` a person can act on."""
-    text = str(message or "").strip()
+    raw = str(message or "").strip()
+    # Provider clients tag their failures at the source (see provider_errors):
+    # with a tag, which provider failed and how is known, not guessed.
+    tagged = provider_errors.parse(raw)
+    kind = tagged[1] if tagged else None
+    tagged_env = provider_errors.ENV_KEY[tagged[0]] if tagged else None
+    text = provider_errors.strip(raw)
     lowered = text.lower()
     retry = _RETRY if task_type and task_type != "picturebook_production_job" else _CONTINUE
     status = _status_code(text, http_status)
     clipped = _clip(text)
+    who = _MODELS[tagged_env] if tagged_env else ("模型服务", "The model service")
 
     if "image_canvas_profile_missing" in text:
         return _issue(
@@ -249,7 +258,7 @@ def explain_failure(
             ],
             action=(ACTION_NONE, ("", "")),
         )
-    if "被截断" in text or "llm_max_output_tokens" in lowered:
+    if kind == "truncated" or "被截断" in text or "llm_max_output_tokens" in lowered:
         return _issue(
             "model_output_truncated",
             ("模型的回答太长，被截断了", "The model's answer was cut off"),
@@ -307,13 +316,14 @@ def explain_failure(
             settings_link=True,
         )
     if (
-        status in {401, 403}
+        kind == "auth"
+        or status in {401, 403}
         or "api key not valid" in lowered
         or "invalid api key" in lowered
         or "unauthorized" in lowered
         or "permission denied" in lowered
     ):
-        env_name = _env_for(f"{node_type or ''} {text}", node_type)
+        env_name = tagged_env or _env_for(f"{node_type or ''} {text}", node_type)
         model = _MODELS[env_name]
         return _issue(
             "model_auth",
@@ -334,13 +344,29 @@ def explain_failure(
             action=retry,
             settings_link=True,
         )
+    if kind == "quota":
+        return _issue(
+            "model_quota",
+            (f"{who[0]}额度不足", f"{who[1]} is out of quota"),
+            (
+                "服务商说这个账户的余额或额度用完了。",
+                "The provider says this account has run out of balance or quota.",
+            ),
+            [
+                ("到服务商后台充值或换一个有额度的密钥。", "Top up at the provider, or use a key with quota."),
+                ("然后回到这里继续。", "Then come back and continue."),
+            ],
+            action=retry,
+            settings_link=True,
+        )
     if (
-        "model_not_found" in lowered
+        kind == "model"
+        or "model_not_found" in lowered
         or "not available for this group" in lowered
         or "does not support image" in lowered
         or (status == 404 and "model" in lowered)
     ):
-        env_name = _env_for(f"{node_type or ''} {text}", node_type).replace("API_KEY", "MODEL")
+        env_name = (tagged_env or _env_for(f"{node_type or ''} {text}", node_type)).replace("API_KEY", "MODEL")
         model = _MODELS[env_name.replace("MODEL", "API_KEY")]
         no_image = "does not support image" in lowered
         return _issue(
@@ -368,10 +394,16 @@ def explain_failure(
             action=retry,
             settings_link=True,
         )
-    if status == 429 or "rate limit" in lowered or "quota" in lowered or "too many requests" in lowered:
+    if (
+        kind == "rate_limit"
+        or status == 429
+        or "rate limit" in lowered
+        or "quota" in lowered
+        or "too many requests" in lowered
+    ):
         return _issue(
             "model_rate_limit",
-            ("模型服务暂时限流", "The model service is rate-limiting"),
+            (f"{who[0]}暂时限流", f"{who[1]} is rate-limiting"),
             ("请求太多或额度用完了，服务商暂时拒绝了请求。", "Too many requests, or the quota is used up."),
             [
                 (
@@ -382,10 +414,10 @@ def explain_failure(
             action=retry,
             temporary=True,
         )
-    if "timed out" in lowered or "timeout" in lowered or "超时" in text:
+    if kind == "timeout" or "timed out" in lowered or "timeout" in lowered or "超时" in text:
         return _issue(
             "model_timeout",
-            ("模型响应超时", "The model did not answer in time"),
+            (f"{who[0]}响应超时", f"{who[1]} did not answer in time"),
             (
                 "模型服务在规定时间内没有返回结果，通常是服务繁忙或网络不稳定。",
                 "The model service did not reply in time, usually because it was busy or the network was slow.",
@@ -399,10 +431,10 @@ def explain_failure(
             action=retry,
             temporary=True,
         )
-    if (status and status >= 500) or "bad gateway" in lowered or "service unavailable" in lowered:
+    if kind == "server" or (status and status >= 500) or "bad gateway" in lowered or "service unavailable" in lowered:
         return _issue(
             "model_unavailable",
-            ("模型服务暂时不可用", "The model service is down for now"),
+            (f"{who[0]}暂时不可用", f"{who[1]} is down for now"),
             (
                 "服务商那边出了问题（5xx 错误），不是你的配置导致的。",
                 "The provider had an error (5xx). It is not caused by your settings.",
@@ -411,10 +443,15 @@ def explain_failure(
             action=retry,
             temporary=True,
         )
-    if "could not reach" in lowered or "connection" in lowered or "name or service not known" in lowered:
+    if (
+        kind == "network"
+        or "could not reach" in lowered
+        or "connection" in lowered
+        or "name or service not known" in lowered
+    ):
         return _issue(
             "network",
-            ("连不上模型服务", "Could not reach the model service"),
+            (f"连不上{who[0]}", f"Could not reach {who[1].lower()}"),
             (
                 "网络请求没有到达服务商，可能是网络、代理或地址填错。",
                 "The request did not reach the provider: check the network, proxy or address.",

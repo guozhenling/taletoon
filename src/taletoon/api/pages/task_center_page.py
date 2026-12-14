@@ -16,6 +16,7 @@ _BODY = """
     <div class="tabs" role="group" data-tc-filters style="margin:0"></div>
   </header>
   <div class="pv-error" data-tc-error hidden></div>
+  <section data-tc-group="decisions" style="display:flex;flex-direction:column;gap:12px"></section>
   <section data-tc-group="attention" style="display:flex;flex-direction:column;gap:12px"></section>
   <section data-tc-group="running" style="display:flex;flex-direction:column;gap:12px"></section>
   <section class="pv-card" data-tc-group="history"></section>
@@ -34,7 +35,8 @@ _JS = r"""
 
   function filters() {
     var c = (data && data.counts) || {};
-    var items = [['all', '全部', 'All'], ['attention', '需处理 · ' + (c.attention || 0), 'Needs you · ' + (c.attention || 0)],
+    var items = [['all', '全部', 'All'], ['decisions', '等你决定 · ' + (c.decisions || 0), 'Your decision · ' + (c.decisions || 0)],
+      ['attention', '需处理 · ' + (c.attention || 0), 'Needs you · ' + (c.attention || 0)],
       ['running', '进行中 · ' + (c.running || 0), 'Running · ' + (c.running || 0)], ['history', '历史', 'History']];
     $('[data-tc-filters]').innerHTML = items.map(function(i){ return '<button type="button" class="tab" aria-pressed="' + (filter === i[0]) + '" aria-selected="' + (filter === i[0]) + '" data-filter="' + i[0] + '">' + esc(L(i[1], i[2])) + '</button>'; }).join('');
   }
@@ -45,7 +47,8 @@ _JS = r"""
   function card(row) {
     var issue = row.issue, attention = row.state === 'attention';
     var action = '';
-    if (row.actions.continue) action = '<button type="button" class="btn primary" data-continue="' + esc(row.task_id) + '">' + esc(P.actionLabel(issue)) + '</button>';
+    if (row.decision) action = '<a class="btn primary" href="' + esc(row.url) + '">' + esc(L('去' + row.decision.label, row.decision.label_en)) + '</a>';
+    else if (row.actions.continue) action = '<button type="button" class="btn primary" data-continue="' + esc(row.task_id) + '">' + esc(P.actionLabel(issue)) + '</button>';
     else if (row.actions.retry && row.retry_url) action = '<button type="button" class="btn primary" data-retry="' + esc(row.retry_url) + '">' + esc(P.actionLabel(issue)) + '</button>';
     var steps = issue ? P.issueSteps(issue) : [];
     var where = row.stages && row.stages.length ? P.mini(row.stages) + '<small>' + esc(row.progress != null ? row.progress + '%' : '') + '</small>' : '';
@@ -58,7 +61,7 @@ _JS = r"""
           (steps.length ? '<p style="margin:0;font-size:13px;line-height:20px;color:var(--ink-muted)">' + esc(L('怎么处理：', 'What to do: ') + steps.join(' ')) + '</p>' : '') +
         '</div>' +
         (where ? '<div style="flex:0 1 220px;display:flex;flex-direction:column;gap:6px">' + where + '</div>' : '') +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap">' + action + '<a class="btn' + (action ? ' ghost' : '') + '" href="' + esc(row.url) + '">' + esc(L('打开', 'Open')) + '</a></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' + action + (row.decision ? '' : '<a class="btn' + (action ? ' ghost' : '') + '" href="' + esc(row.url) + '">' + esc(L('打开', 'Open')) + '</a>') + '</div>' +
       '</div></article>';
   }
 
@@ -77,15 +80,16 @@ _JS = r"""
 
   function group(name, label, rows, color) {
     var host = $('[data-tc-group="' + name + '"]');
-    host.hidden = !(filter === 'all' || filter === name);
+    host.hidden = !(filter === 'all' || filter === name) || (name === 'decisions' && filter === 'all' && !rows.length);
     if (host.hidden) return;
     if (name === 'history') { host.innerHTML = historyTable(rows); return; }
     host.innerHTML = '<h2 style="margin:0;font:600 15px/22px var(--font-sans);color:' + color + '">' + esc(label) + ' · ' + rows.length + '</h2>' +
-      (rows.length ? rows.map(card).join('') : '<p class="pv-empty" style="padding:0">' + esc(name === 'attention' ? L('没有需要你处理的任务。', 'Nothing needs you.') : L('没有正在运行的任务。', 'Nothing is running.')) + '</p>');
+      (rows.length ? rows.map(card).join('') : '<p class="pv-empty" style="padding:0">' + esc(name === 'decisions' ? L('没有等你决定的事。', 'Nothing is waiting for your decision.') : name === 'attention' ? L('没有需要你处理的任务。', 'Nothing needs you.') : L('没有正在运行的任务。', 'Nothing is running.')) + '</p>');
   }
 
   function render() {
     filters();
+    group('decisions', L('等你决定', 'Waiting for your decision'), data.decisions || [], 'var(--brand)');
     group('attention', L('需要你处理', 'Needs you'), data.attention, 'var(--warning)');
     group('running', L('进行中', 'Running'), data.running, 'var(--info)');
     group('history', '', data.history, '');

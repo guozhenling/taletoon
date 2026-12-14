@@ -16,8 +16,15 @@ import time
 
 import httpx
 
+from taletoon import usage
 from taletoon.multimodal.client import MultimodalError
 from taletoon.multimodal.schemas import MultimodalAnalysisResult, MultimodalContentInput
+from taletoon.provider_errors import classify_http, tag
+
+
+def _http_error(response: httpx.Response) -> str:
+    message = f"Multimodal provider returned {response.status_code}: {response.text[:500]}"
+    return tag(message, "multimodal", classify_http(response.status_code, response.text))
 
 
 class MimoMultimodalClient:
@@ -60,10 +67,10 @@ class MimoMultimodalClient:
                     media_fallback_reason=media_fallback_reason,
                 )
             else:
-                raise MultimodalError(f"Multimodal provider returned {response.status_code}: {response.text[:500]}")
+                raise MultimodalError(_http_error(response))
 
         if response.status_code >= 400:
-            raise MultimodalError(f"Multimodal provider returned {response.status_code}: {response.text[:500]}")
+            raise MultimodalError(_http_error(response))
 
         result_payload, raw = self._extract_result_payload_with_retry(
             response,
@@ -122,13 +129,19 @@ class MimoMultimodalClient:
                 last_error = exc
                 time.sleep(2 * (attempt + 1) * self.retry_delay_scale)
                 continue
+            except httpx.TimeoutException as exc:
+                raise MultimodalError(tag(f"Multimodal request failed: {exc}", "multimodal", "timeout")) from exc
             except httpx.HTTPError as exc:
-                raise MultimodalError(f"Multimodal request failed: {exc}") from exc
+                raise MultimodalError(tag(f"Multimodal request failed: {exc}", "multimodal", "network")) from exc
             if response.status_code in {429, 502, 503, 504} and attempt < 2:
                 time.sleep(2 * (attempt + 1) * self.retry_delay_scale)
                 continue
+            if response.status_code < 400:
+                usage.record("multimodal", "reviews", 1)
             return response
-        raise MultimodalError(f"Multimodal request failed after 3 attempts: {last_error}") from last_error
+        raise MultimodalError(
+            tag(f"Multimodal request failed after 3 attempts: {last_error}", "multimodal", "network")
+        ) from last_error
 
     def _is_mimo_host(self) -> bool:
         return "xiaomimimo.com" in self.base_url.lower()
