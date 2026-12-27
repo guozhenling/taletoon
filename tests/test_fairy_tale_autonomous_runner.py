@@ -2013,6 +2013,7 @@ def test_continue_while_other_pages_are_still_drawing_runs_every_step_once(tmp_p
     database_url, runner, failing_key = _fail_then_continue_fixture(tmp_path)
     runs: Counter[str] = Counter()
     lock = threading.Lock()
+    another_page_is_drawing = threading.Event()
     release_other_pages = threading.Event()
 
     def page(**context):
@@ -2021,9 +2022,11 @@ def test_continue_while_other_pages_are_still_drawing_runs_every_step_once(tmp_p
             runs[key] += 1
             first_try = runs[key] == 1
         if key == failing_key and first_try:
+            another_page_is_drawing.wait(timeout=60)  # the case under test: others are still drawing
             raise ValueError("角色图片审核未通过：panel 4")
         if key != failing_key:
-            release_other_pages.wait(timeout=10)
+            another_page_is_drawing.set()
+            release_other_pages.wait(timeout=60)
         return {"artifact_ids": [f"asset-{key}"]}
 
     def other(**context):
@@ -2048,7 +2051,7 @@ def test_continue_while_other_pages_are_still_drawing_runs_every_step_once(tmp_p
     runner.retry_picturebook_production_job("job-1")  # "这张可以，就用它" / continue
     assert "job-1" in runner._production_wakeups  # woke the live loop instead of starting a second one
     release_other_pages.set()
-    first_loop.join(timeout=30)
+    first_loop.join(timeout=60)
     assert not first_loop.is_alive()
 
     with session_scope(database_url) as session:
