@@ -120,6 +120,13 @@ def resolve_provider_runtime_config(kind: Literal["image", "tts"]) -> ProviderRu
     )
 
 
+def image_model_options(settings: Settings | None = None) -> list[str]:
+    """Models the image tool offers: the configured one first, then ``IMAGE_MODELS``."""
+    settings = settings or Settings()
+    names = [settings.image_model, *settings.image_models.split(",")]
+    return list(dict.fromkeys(name.strip() for name in names if name.strip()))
+
+
 def _text_from_env(settings: Settings) -> SafeModelSettings:
     return SafeModelSettings(
         provider="openai_compatible",

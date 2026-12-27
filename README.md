@@ -100,6 +100,7 @@ All settings live in `.env`, and nowhere else. Most are read when a step starts,
 |---|---|---|
 | Text model (planning, storyboard, checks) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Required |
 | Image model (character sheets, comic pages, cover) | `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY`, `IMAGE_CANVAS_SIZE` | Required |
+| Models offered on the image tool page | `IMAGE_MODELS` (comma separated) | Optional: productions always use `IMAGE_MODEL` |
 | Narration (OpenAI-compatible or Google Cloud TTS) | `TTS_PROVIDER`, `TTS_BASE_URL`, `TTS_MODEL`, `TTS_API_KEY` | Required |
 | Multimodal reviewer (character consistency) | `MULTIMODAL_BASE_URL`, `MULTIMODAL_MODEL`, `MULTIMODAL_API_KEY` | Recommended: without it pages are not reviewed |
 | Output limit for planning calls | `LLM_MAX_OUTPUT_TOKENS` (default 16000) | Lower it if your model rejects long outputs |

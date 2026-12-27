@@ -153,7 +153,10 @@ MODEL_SETTINGS_EN: dict[str, str] = {
 }
 
 IMAGE_GENERATION_EN: dict[str, str] = {
-    "使用 gpt-image-2 生成图片，支持文生图、图生图和图文生成。": "Generate images with gpt-image-2 from text, from an image, or both.",
+    "选择模型生成单张图片，支持文生图、图生图和图文生成。": "Pick a model and generate one image from text, from an image, or both.",
+    "超时（秒）": "Timeout (seconds)",
+    "提示词": "Prompt",
+    "开始生成": "Generate",
     "文生图模式不需要参考图": "Text-to-image mode needs no reference image",
     "请选择 PNG/JPG/WEBP 参考图": "Choose a PNG, JPG or WEBP reference image",
     "正在生成图片，可能需要 1-5 分钟": "Generating. This can take 1–5 minutes",

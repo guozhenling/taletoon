@@ -28,7 +28,7 @@ def test_image_generation_page_renders(tmp_path, monkeypatch) -> None:
     assert 'name="image"' in html
     assert 'name="size"' in html
     assert 'name="model"' in html
-    assert 'name="base_url"' in html
+    assert 'name="base_url"' not in html
     assert 'name="timeout"' in html
     assert "/images/generate" in html
     assert "下载图片" in html
@@ -127,3 +127,34 @@ def test_download_rejects_path_traversal() -> None:
     response = client.get("/images/generated/..%2Fsecret.png")
 
     assert response.status_code in {400, 404}
+
+
+def test_page_offers_the_configured_model_first_then_the_list(monkeypatch) -> None:
+    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-2.6-flare")
+    monkeypatch.setenv("IMAGE_MODELS", "gpt-image-2, gpt-image-2.6-flare")
+
+    html = TestClient(create_app()).get("/images/generate/view").text
+
+    assert (
+        '<option value="gpt-image-2.6-flare" selected>gpt-image-2.6-flare</option>'
+        '<option value="gpt-image-2">gpt-image-2</option></select>'
+    ) in html
+
+
+def test_chosen_model_is_used_and_the_endpoint_comes_from_env(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("IMAGE_BASE_URL", "https://gateway.example")
+    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-2")
+    monkeypatch.setattr("taletoon.api.image_generation_routes.OUTPUT_DIR", tmp_path)
+    seen = []
+    monkeypatch.setattr(
+        "taletoon.api.image_generation_routes.generate_image_bytes",
+        lambda request: seen.append(request) or [PNG_BYTES],
+    )
+    client = TestClient(create_app())
+    form = {"mode": "text", "prompt": "a pig", "base_url": "https://elsewhere.example"}
+
+    client.post("/images/generate", data={**form, "model": "gpt-image-2.6-sunburst"})
+    client.post("/images/generate", data=form)
+
+    assert [r.model for r in seen] == ["gpt-image-2.6-sunburst", "gpt-image-2"]
+    assert {r.base_url for r in seen} == {"https://gateway.example"}

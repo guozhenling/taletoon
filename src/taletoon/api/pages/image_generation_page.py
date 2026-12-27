@@ -1,11 +1,9 @@
 """Server-rendered image generation page: ``/images/generate/view``."""
 
+from html import escape
+
 from taletoon.api.ui.layout import render_app_shell
-from taletoon.image_generation.schemas import (
-    DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
-    DEFAULT_TIMEOUT_SECONDS,
-)
+from taletoon.image_generation.schemas import DEFAULT_TIMEOUT_SECONDS
 
 _IMAGE_GENERATION_JS = r"""
 (function () {
@@ -92,10 +90,40 @@ _IMAGE_GENERATION_JS = r"""
 
 
 def render_image_generation_page(payload: dict) -> str:
+    options = "".join(
+        f'<option value="{escape(name)}"{" selected" if index == 0 else ""}>{escape(name)}</option>'
+        for index, name in enumerate(payload["models"])
+    )
     body = f"""
     <style>
       .image-generation-layout {{
         align-items: start;
+      }}
+      .image-mode {{
+        justify-self: start;
+        margin-bottom: 0;
+      }}
+      .image-mode .tab {{
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        letter-spacing: 0;
+      }}
+      .image-mode .tab input {{
+        width: 14px;
+        height: 14px;
+        min-height: 0;
+        margin: 0;
+      }}
+      .image-mode .tab:has(input:checked) {{
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: var(--shadow-card);
+      }}
+      .image-options {{
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: var(--space-3);
       }}
       .image-generation-result {{
         min-width: 0;
@@ -159,20 +187,23 @@ def render_image_generation_page(payload: dict) -> str:
     <section class="grid-2 image-generation-layout">
       <section class="panel">
         <h2>生成设置</h2>
-        <form data-image-generation-form enctype="multipart/form-data">
-          <div class="tabs" role="radiogroup" aria-label="生成模式">
+        <form class="stacked-form" data-image-generation-form enctype="multipart/form-data">
+          <div class="tabs image-mode" role="radiogroup" aria-label="生成模式">
             <label class="tab"><input type="radio" name="mode" value="text" checked /> 文生图</label>
             <label class="tab"><input type="radio" name="mode" value="image" /> 图生图</label>
             <label class="tab"><input type="radio" name="mode" value="image_text" /> 图+文生图</label>
           </div>
-          <label>Prompt
+          <label>提示词
             <textarea name="prompt" rows="9" placeholder="描述你想生成的画面、风格、构图和细节。"></textarea>
           </label>
           <label>参考图
             <input id="image-reference" type="file" name="image" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" />
             <span class="muted" data-upload-name>文生图模式不需要参考图</span>
           </label>
-          <div class="grid-2">
+          <label>图片模型
+            <select name="model">{options}</select>
+          </label>
+          <div class="image-options">
             <label>尺寸
               <select name="size">
                 <option value="1024x1024" selected>1024x1024</option>
@@ -180,21 +211,13 @@ def render_image_generation_page(payload: dict) -> str:
                 <option value="1024x1792">1024x1792</option>
               </select>
             </label>
-            <label>Timeout
+            <label>超时（秒）
               <input type="number" name="timeout" min="1" max="600" value="{DEFAULT_TIMEOUT_SECONDS}" />
-            </label>
-          </div>
-          <div class="grid-2">
-            <label>Model
-              <input name="model" value="{DEFAULT_MODEL}" />
-            </label>
-            <label>Base URL
-              <input name="base_url" value="{DEFAULT_BASE_URL}" />
             </label>
           </div>
           <div class="field-error" data-image-error></div>
           <div class="submit-row">
-            <button type="submit" class="primary btn" data-image-submit>生成图片</button>
+            <button type="submit" class="primary btn" data-image-submit>开始生成</button>
             <span class="status-badge">结果保存到 outputs/generated-images</span>
           </div>
         </form>
@@ -211,7 +234,7 @@ def render_image_generation_page(payload: dict) -> str:
     return render_app_shell(
         active="image_generation",
         title="图片生成",
-        subtitle="使用 gpt-image-2 生成图片，支持文生图、图生图和图文生成。",
+        subtitle="选择模型生成单张图片，支持文生图、图生图和图文生成。",
         body_html=body,
         payload=payload,
         extra_js=_IMAGE_GENERATION_JS,

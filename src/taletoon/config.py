@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     image_provider: str = "openai_compatible"
     image_base_url: str = "https://api.openai.com"
     image_model: str = "gpt-image-2"
+    # Models offered on the image tool page, comma separated. IMAGE_MODEL is
+    # always offered first and stays the one productions use.
+    image_models: str = (
+        "gpt-image-2,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2.6-flare,gpt-image-2.6-sunburst"
+    )
     image_api_key: str | None = None
     # Exact 16:9 size(s) the image model accepts, e.g. "1920x1080" (first one is
     # used for comic pages). Used when the model-settings page has no profile.
