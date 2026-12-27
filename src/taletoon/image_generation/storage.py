@@ -13,6 +13,20 @@ def _safe_mode(mode: str) -> str:
     return "".join(ch for ch in mode if ch.isalnum() or ch in {"-", "_"}) or "image"
 
 
+def image_suffix(data: bytes) -> str:
+    """The file type from the bytes themselves: a gateway may not return the format that was asked for."""
+    if data.startswith(b"GIF8"):
+        return ".gif"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    head = data[:400].lstrip(b"\xef\xbb\xbf \r\n\t").lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in data[:4000].lower()):
+        return ".svg"
+    return ".png"
+
+
 def save_generated_images(
     images: list[bytes],
     request: ImageGenerationInput,
@@ -26,7 +40,7 @@ def save_generated_images(
 
     for index, image_bytes in enumerate(images, start=1):
         suffix = f"-{index}" if len(images) > 1 else ""
-        filename = f"{stamp}-{_safe_mode(request.mode.value)}-{uuid4().hex[:8]}{suffix}.png"
+        filename = f"{stamp}-{_safe_mode(request.mode.value)}-{uuid4().hex[:8]}{suffix}{image_suffix(image_bytes)}"
         path = directory / filename
         path.write_bytes(image_bytes)
         saved.append(

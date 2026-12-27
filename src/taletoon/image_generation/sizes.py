@@ -21,7 +21,19 @@ MIN_PIXELS = 655_360
 MAX_PIXELS = 8_294_400
 MAX_RATIO = 3
 
-_GPT_IMAGE = re.compile(r"gpt-image-(\d+)", re.I)
+_GPT_IMAGE = re.compile(r"gpt-image-(\d+)(?:\.(\d+))?", re.I)
+
+# Frame sizes for animations. The model draws every frame on one sheet that
+# must itself be an accepted size, and the grid is not documented. These stay
+# inside the limits for 2 to 16 frames in every grid that has been reported
+# (4x2, 2x4, 3x3, 4x3, 4x4); 16:9 frames do not (a 4x2 sheet is wider than 3:1).
+GIF_SIZES = ("640x640", "768x576", "576x768")
+
+
+def supports_gif_and_svg(model: str) -> bool:
+    """Animated GIF and SVG output came with GPT Image 2.6."""
+    match = _GPT_IMAGE.search(model)
+    return bool(match) and (int(match.group(1)), int(match.group(2) or 0)) >= (2, 6)
 
 
 def has_flexible_sizes(model: str) -> bool:

@@ -61,6 +61,11 @@ def _sends_response_format(request: ImageGenerationInput) -> bool:
     return (request.base_url, request.model) not in _WITHOUT_RESPONSE_FORMAT
 
 
+def _request_size(request: ImageGenerationInput) -> str:
+    # A GIF size is one frame's size, which has rules of its own (see sizes.GIF_SIZES).
+    return request.size if request.output_format == "gif" else provider_size(request.size, request.model)
+
+
 def _image_field(request: ImageGenerationInput) -> str:
     several = len(request.effective_image_paths()) > 1
     return "image[]" if several and (request.base_url, request.model) in _IMAGE_ARRAY_FIELD else "image"
@@ -75,7 +80,7 @@ def _json_request(request: ImageGenerationInput, api_key: str) -> urllib.request
     payload = {
         "model": request.model,
         "prompt": request.prompt_for_provider(),
-        "size": provider_size(request.size, request.model),
+        "size": _request_size(request),
         "n": request.n,
     }
     if _sends_response_format(request):
@@ -126,7 +131,7 @@ def _multipart_request(request: ImageGenerationInput, api_key: str) -> urllib.re
     parts = [
         _multipart_field("model", request.model, boundary),
         _multipart_field("prompt", request.prompt_for_provider(), boundary),
-        _multipart_field("size", provider_size(request.size, request.model), boundary),
+        _multipart_field("size", _request_size(request), boundary),
         _multipart_field("n", str(request.n), boundary),
     ]
     if _sends_response_format(request):
@@ -135,6 +140,8 @@ def _multipart_request(request: ImageGenerationInput, api_key: str) -> urllib.re
         parts.append(_multipart_field(name, str(value), boundary))
     for image_path in image_paths:
         parts.append(_multipart_file(_image_field(request), Path(image_path), boundary))
+    if request.mask_path is not None:
+        parts.append(_multipart_file("mask", request.mask_path, boundary))
     body = b"".join(parts) + f"--{boundary}--\r\n".encode()
     return urllib.request.Request(
         f"{request.base_url.rstrip('/')}/v1/images/edits",
@@ -156,7 +163,16 @@ def build_provider_request(request: ImageGenerationInput, api_key: str) -> urlli
 
 def _optional_provider_params(request: ImageGenerationInput) -> dict[str, str | int]:
     params: dict[str, str | int] = {}
-    for name in ("quality", "background", "output_format", "output_compression", "style", "input_fidelity"):
+    for name in (
+        "quality",
+        "background",
+        "output_format",
+        "output_compression",
+        "frame_count",
+        "frame_duration_ms",
+        "style",
+        "input_fidelity",
+    ):
         value = getattr(request, name)
         if value is not None:
             params[name] = value

@@ -13,7 +13,7 @@ from taletoon.config import Settings
 from taletoon.image_generation import client as image_client
 from taletoon.image_generation.client import build_provider_request, generate_image_bytes
 from taletoon.image_generation.schemas import ImageGenerationInput
-from taletoon.image_generation.sizes import _accepted, provider_size
+from taletoon.image_generation.sizes import GIF_SIZES, _accepted, provider_size, supports_gif_and_svg
 from taletoon.model_settings.service import image_model_options
 from taletoon.picturebook.fairy_tale_cover_service import _render_with_copy
 from taletoon.workbench.issue_catalog import explain_failure
@@ -136,3 +136,35 @@ def test_several_references_switch_to_the_array_field_when_refused(monkeypatch, 
     assert generate_image_bytes(ImageGenerationInput(image_paths=sheets, **common)) == [b"hi"]
     assert generate_image_bytes(ImageGenerationInput(image_paths=sheets[:1], **common)) == [b"hi"]
     assert fields == [(2, 0), (0, 2), (0, 2), (1, 0)]
+
+
+@pytest.mark.parametrize("size", GIF_SIZES)
+@pytest.mark.parametrize("grid", [(2, 1), (1, 2), (2, 2), (4, 1 + 1), (2, 4), (3, 3), (4, 3), (4, 4)])
+def test_every_offered_animation_size_fits_the_sheet(size: str, grid: tuple[int, int]) -> None:
+    width, height = map(int, size.split("x"))
+    assert _accepted(width * grid[0], height * grid[1])
+
+
+def test_gif_and_svg_need_gpt_image_2_6() -> None:
+    assert [supports_gif_and_svg(f"gpt-image-{version}") for version in ("2", "2.5-flare", "2.6-flare", "3")] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert not supports_gif_and_svg("dall-e-3")
+
+
+def test_animation_and_mask_requests(tmp_path) -> None:
+    animation = ImageGenerationInput(
+        mode="text", prompt="x", model="gpt-image-2.6-flare", size="640x640", output_format="gif", frame_count=4
+    )
+    sent = json.loads(build_provider_request(animation, "k").data)
+    assert (sent["size"], sent["output_format"], sent["frame_count"]) == ("640x640", "gif", 4)  # size not converted
+
+    source, mask = tmp_path / "source.png", tmp_path / "mask.png"
+    source.write_bytes(b"png")
+    mask.write_bytes(b"mask")
+    edit = ImageGenerationInput(mode="image_text", prompt="x", image_paths=[source], mask_path=mask)
+    body = build_provider_request(edit, "k").data
+    assert body.index(b'name="image"') < body.index(b'name="mask"; filename="mask.png"')

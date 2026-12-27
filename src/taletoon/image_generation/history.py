@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from taletoon.image_generation.schemas import GenerationRun
 
 REFERENCES = "references"
+MASKS = "masks"
 RUNS = "runs"
 # Enough for the page; older runs stay on disk.
 MAX_RUNS_READ = 400
@@ -31,8 +32,8 @@ def _write(path: Path, data: bytes) -> None:
     os.replace(temporary, path)
 
 
-def save_reference(data: bytes, suffix: str, output_dir: Path) -> Path:
-    path = Path(output_dir) / REFERENCES / f"{hashlib.sha256(data).hexdigest()[:24]}{suffix}"
+def save_reference(data: bytes, suffix: str, output_dir: Path, folder: str = REFERENCES) -> Path:
+    path = Path(output_dir) / folder / f"{hashlib.sha256(data).hexdigest()[:24]}{suffix}"
     if not path.exists():
         _write(path, data)
     return path

@@ -8,24 +8,27 @@ from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from taletoon.api.pages.image_generation_page import render_image_generation_page
 from taletoon.config import Settings
 from taletoon.image_generation.client import ImageGenerationError, generate_image_bytes
-from taletoon.image_generation.history import REFERENCES, list_batches, save_reference, save_run
+from taletoon.image_generation.history import MASKS, REFERENCES, list_batches, save_reference, save_run
+from taletoon.image_generation.pixels import edit_mask, edit_source, gif_durations, gif_frame
 from taletoon.image_generation.schemas import (
     ALLOWED_IMAGE_SUFFIXES,
     DEFAULT_SIZE,
     DEFAULT_TIMEOUT_SECONDS,
     MAX_REFERENCE_IMAGES,
     MAX_UPLOAD_BYTES,
+    OUTPUTS,
     QUALITIES,
     GenerationRun,
     ImageGenerationInput,
     ImageGenerationMode,
     ImageGenerationResult,
 )
+from taletoon.image_generation.sizes import supports_gif_and_svg
 from taletoon.image_generation.storage import resolve_generated_image, save_generated_images
 from taletoon.model_settings.service import image_model_options, resolve_provider_runtime_config
 from taletoon.workbench.issue_catalog import explain_failure
@@ -33,6 +36,12 @@ from taletoon.workbench.issue_catalog import explain_failure
 router = APIRouter(tags=["image-generation"])
 OUTPUT_DIR = Path("outputs/generated-images")
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+_GENERATED_TYPES = {**_MEDIA_TYPES, ".gif": "image/gif", ".svg": "image/svg+xml"}
+# An SVG opened on its own is a document: never let one run anything here.
+_SVG_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 @router.get("/images/generate/view", response_class=HTMLResponse)
@@ -40,6 +49,7 @@ def image_generation_view() -> HTMLResponse:
     settings = Settings()
     payload = {
         "models": image_model_options(settings),
+        "gif_svg_models": [name for name in image_model_options(settings) if supports_gif_and_svg(name)],
         "max_references": MAX_REFERENCE_IMAGES,
         "max_upload_bytes": MAX_UPLOAD_BYTES,
         "price_image": settings.price_image,
@@ -48,9 +58,9 @@ def image_generation_view() -> HTMLResponse:
     return HTMLResponse(render_image_generation_page(payload))
 
 
-async def _keep_references(uploads: list[UploadFile]) -> list[Path]:
+async def _keep_references(uploads: list[UploadFile], limit: int = MAX_REFERENCE_IMAGES) -> list[Path]:
     named = [upload for upload in uploads if upload.filename]
-    if len(named) > MAX_REFERENCE_IMAGES:
+    if len(named) > limit:
         raise HTTPException(status_code=400, detail=f"参考图最多 {MAX_REFERENCE_IMAGES} 张")
     paths = []
     for upload in named:
@@ -87,9 +97,20 @@ async def generate_image(
     count: int = Form(1),
     timeout: int = Form(DEFAULT_TIMEOUT_SECONDS),
     batch_id: str = Form(""),
+    output: str = Form("png"),
+    frame_count: int = Form(9),
+    frame_duration_ms: int = Form(200),
+    edit_of: str = Form(""),
     images: list[UploadFile] = File(default=[]),
+    mask: UploadFile | None = File(None),
 ) -> ImageGenerationResult:
-    """Generate with one model. The page sends one request per chosen model, all at once."""
+    """Generate with one model. The page sends one request per chosen model, all at once.
+
+    With ``edit_of`` (a generated image) and ``mask``, redraw only the mask's
+    transparent part of that image; ``images`` are then extra references.
+    """
+    if output not in OUTPUTS:
+        raise HTTPException(status_code=400, detail="不支持这个输出格式")
     if quality not in QUALITIES:
         raise HTTPException(status_code=400, detail="不支持这个画质")
     if batch_id and not re.fullmatch(r"[A-Za-z0-9-]{1,64}", batch_id):
@@ -97,7 +118,22 @@ async def generate_image(
     # The endpoint always comes from .env, together with the key: a caller cannot
     # send the key to another host.
     provider = resolve_provider_runtime_config("image")
-    references = await _keep_references(images)
+    references = await _keep_references(images, MAX_REFERENCE_IMAGES - bool(edit_of))
+    mask_path = None
+    if edit_of:
+        source = resolve_generated_image(edit_of, output_dir=OUTPUT_DIR)
+        if source is None:
+            raise HTTPException(status_code=404, detail="这张图已经不在了")
+        if mask is None or not prompt.strip():
+            raise HTTPException(status_code=400, detail="先涂出要改的地方" if mask is None else "先写想改成什么样")
+        try:
+            source_png, source_size = edit_source(source)
+            mask_png = edit_mask(await mask.read(), source_size)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        references.insert(0, save_reference(source_png, ".png", OUTPUT_DIR))
+        mask_path = save_reference(mask_png, ".png", OUTPUT_DIR, MASKS)
+        size = f"{source_size[0]}x{source_size[1]}"
     if not prompt.strip() and not references:
         raise HTTPException(status_code=400, detail="先写一段提示词")
     mode = ImageGenerationMode.TEXT
@@ -113,19 +149,27 @@ async def generate_image(
             size=size,
             quality=None if quality == "auto" else quality,
             n=count,
+            output_format=None if output == "png" else output,
+            frame_count=frame_count if output == "gif" else None,
+            frame_duration_ms=frame_duration_ms if output == "gif" else None,
+            mask_path=mask_path,
             timeout=timeout,
         )
         request.validate_mode_requirements()
         # In a worker thread: the models chosen together run in parallel, and
         # the rest of the app keeps answering while they draw.
-        return await run_in_threadpool(_generate_and_record, request, batch_id or uuid4().hex, OUTPUT_DIR)
+        return await run_in_threadpool(
+            _generate_and_record, request, batch_id or uuid4().hex, OUTPUT_DIR, edit_of or None
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ImageGenerationError as exc:
         raise HTTPException(status_code=502, detail=_explained(exc)) from exc
 
 
-def _generate_and_record(request: ImageGenerationInput, batch_id: str, output_dir: Path) -> ImageGenerationResult:
+def _generate_and_record(
+    request: ImageGenerationInput, batch_id: str, output_dir: Path, edited_from: str | None
+) -> ImageGenerationResult:
     started = time.monotonic()
     image_bytes = generate_image_bytes(request)
     generated = save_generated_images(image_bytes, request, output_dir=output_dir)
@@ -138,12 +182,21 @@ def _generate_and_record(request: ImageGenerationInput, batch_id: str, output_di
         size=request.size,
         quality=request.quality or "auto",
         count=request.n,
+        output=_kind(generated[0].filename),
+        frame_count=request.frame_count,
+        frame_duration_ms=request.frame_duration_ms,
+        edited_from=edited_from,
         seconds=round(time.monotonic() - started, 1),
         references=[path.name for path in request.effective_image_paths()],
         images=[image.filename for image in generated],
     )
     save_run(run, output_dir)
     return ImageGenerationResult(images=generated, run=run)
+
+
+def _kind(filename: str) -> str:
+    suffix = Path(filename).suffix.lower()
+    return suffix[1:] if suffix in {".gif", ".svg"} else "png"
 
 
 @router.get("/images/history")
@@ -162,12 +215,33 @@ def reference_image(filename: str) -> FileResponse:
 @router.get("/images/generated/{filename}")
 def download_generated_image(filename: str, download: bool = False) -> FileResponse:
     path = resolve_generated_image(filename, output_dir=OUTPUT_DIR)
-    if path is None or path.suffix.lower() not in _MEDIA_TYPES:
+    if path is None or path.suffix.lower() not in _GENERATED_TYPES:
         raise HTTPException(status_code=404, detail="Generated image not found")
     disposition = "attachment" if download else "inline"
     return FileResponse(
         path,
-        media_type="image/png",
+        media_type=_GENERATED_TYPES[path.suffix.lower()],
         filename=filename,
         content_disposition_type=disposition,
+        headers=_SVG_HEADERS if path.suffix.lower() == ".svg" else None,
     )
+
+
+def _gif(filename: str) -> Path:
+    path = resolve_generated_image(filename, output_dir=OUTPUT_DIR)
+    if path is None or path.suffix.lower() != ".gif":
+        raise HTTPException(status_code=404, detail="Animation not found")
+    return path
+
+
+@router.get("/images/frames/{filename}")
+def animation_frames(filename: str) -> dict[str, list[int]]:
+    return {"durations": gif_durations(_gif(filename))}
+
+
+@router.get("/images/frames/{filename}/{index}")
+def animation_frame(filename: str, index: int) -> Response:
+    data = gif_frame(_gif(filename), index)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Frame not found")
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})

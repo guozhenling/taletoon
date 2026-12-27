@@ -62,12 +62,12 @@ Most failures in real runs fell into a few groups:
 
 ## Next
 
-- Image tool, second version (designed): edit part of an image with a brush, animated GIF output and SVG output.
 - A spending cap per production that pauses for a decision when the estimate is exceeded.
 - Record real provider responses (keys removed) to complement the documented-shape fixtures.
 
 ## Done recently (December 2026)
 
+- Image tool: several models side by side, up to 16 reference images, history, partial edits with a brush, animated GIF and SVG output.
 - Page images and narration are produced in parallel (`IMAGE_CONCURRENCY`, `TTS_CONCURRENCY`).
 - A production job has exactly one scheduling loop, and each step is claimed atomically.
 - Character review:

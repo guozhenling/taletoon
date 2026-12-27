@@ -94,7 +94,7 @@ After `git pull`, restart `./run-web.sh`. If a production was interrupted, open 
 
 ### Configuration
 
-All settings live in `.env`, and nowhere else. Most are read when a step starts, so an edit usually applies to the next step without a restart. The **Image generation** tool is where to compare models before changing `IMAGE_MODEL`: one prompt, up to 16 reference images, several models side by side, with a history you can repeat from (kept in `outputs/generated-images`). The **Settings** page is read-only: it shows each setting's effective value and where it came from (keys only as set / not set), and **Check connections** sends one tiny real request to each provider and says what passed and how to fix what failed. Values that older versions saved from the settings page are listed there as no longer applied.
+All settings live in `.env`, and nowhere else. Most are read when a step starts, so an edit usually applies to the next step without a restart. The **Image generation** tool is where to compare models before changing `IMAGE_MODEL`: one prompt, up to 16 reference images, several models side by side, with a history you can repeat from (kept in `outputs/generated-images`). It can also redraw only a painted part of an image, and make animated GIFs and SVGs with GPT Image 2.6 or later. The **Settings** page is read-only: it shows each setting's effective value and where it came from (keys only as set / not set), and **Check connections** sends one tiny real request to each provider and says what passed and how to fix what failed. Values that older versions saved from the settings page are listed there as no longer applied.
 
 | What | Variables | Needed? |
 |---|---|---|
