@@ -143,6 +143,36 @@ _JS = r"""
   const seconds = (value) => duration(Math.max(1, value));
   const newId = () => Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 
+  // Photos over the upload limit are made smaller here. Models look at references
+  // far below this size, so nothing useful is lost.
+  const SHRINK_EDGES = [3072, 2048, 1280];
+  async function shrink(file) {
+    const url = URL.createObjectURL(file), picture = new Image();
+    try {
+      picture.src = url;
+      await picture.decode();  // an <img> applies the camera's rotation
+      const longest = Math.max(picture.naturalWidth, picture.naturalHeight), sheet = document.createElement("canvas"), pen = sheet.getContext("2d");
+      const save = (type, quality) => new Promise((done) => sheet.toBlob(done, type, quality));
+      for (const edge of SHRINK_EDGES) {
+        const scale = Math.min(1, edge / longest);
+        sheet.width = Math.round(picture.naturalWidth * scale);
+        sheet.height = Math.round(picture.naturalHeight * scale);
+        pen.drawImage(picture, 0, 0, sheet.width, sheet.height);
+        let blob = file.type === "image/jpeg" ? null : await save("image/png");  // keeps transparency when it fits
+        if (!blob || blob.size > config.max_upload_bytes) {
+          pen.globalCompositeOperation = "destination-over";
+          pen.fillStyle = "#fff";
+          pen.fillRect(0, 0, sheet.width, sheet.height);
+          blob = await save("image/jpeg", 0.92);
+        }
+        if (blob && blob.size <= config.max_upload_bytes) return new File([blob], "image" + TYPES[blob.type], { type: blob.type });
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally { URL.revokeObjectURL(url); }
+  }
+
   // ---- reference images: one list for the main form, one for the editor
   function referenceList(box, options) {
     const list = [];
@@ -179,17 +209,30 @@ _JS = r"""
       if (options.onchange) options.onchange(list.length + options.before);
     }
     function move(from, to) { list.splice(to, 0, list.splice(from, 1)[0]); dragged = null; changed(); }
+    let queue = Promise.resolve();  // shrinking takes a moment; images still join in the order they were added
     function append(items) {
-      options.fail("");
-      for (const file of items) {
-        if (!TYPES[file.type]) { options.fail(L("参考图只支持 PNG、JPG 和 WEBP。", "Reference images must be PNG, JPG or WEBP.")); continue; }
-        if (file.size > config.max_upload_bytes) { options.fail(L("有图片超过 10 MB，没有加入。", "An image over 10 MB was not added.")); continue; }
-        if (list.length + options.before >= config.max_references) { options.fail(L("参考图最多 " + config.max_references + " 张。", "You can add up to " + config.max_references + " reference images.")); break; }
-        list.push({ file: file, url: URL.createObjectURL(file) });
-      }
-      changed();
+      const batch = Array.from(items);
+      queue = queue.then(() => join(batch));
+      return queue;
     }
-    function replace(items) { list.splice(0).forEach((ref) => URL.revokeObjectURL(ref.url)); append(items); }
+    async function join(batch) {
+      options.fail("");
+      let shrunk = 0;
+      for (let file of batch) {
+        if (!TYPES[file.type]) { options.fail(L("参考图只支持 PNG、JPG 和 WEBP。", "Reference images must be PNG, JPG or WEBP.")); continue; }
+        if (list.length + options.before >= config.max_references) { options.fail(L("参考图最多 " + config.max_references + " 张。", "You can add up to " + config.max_references + " reference images.")); break; }
+        if (file.size > config.max_upload_bytes) {
+          options.note(L("正在缩小大图…", "Making large images smaller…"));
+          file = await shrink(file);
+          if (!file) { options.fail(L("有一张图打不开，没有加入。", "One image could not be opened and was not added.")); continue; }
+          shrunk += 1;
+        }
+        list.push({ file: file, url: URL.createObjectURL(file) });
+        changed();
+      }
+      options.note(shrunk ? L("有 " + shrunk + " 张图超过 10 MB，已自动缩小。原图没有改动。", count(shrunk, "", "image was", "images were") + " over 10 MB and made smaller. Your files are unchanged.") : "");
+    }
+    function replace(items) { list.splice(0).forEach((ref) => URL.revokeObjectURL(ref.url)); changed(); return append(items); }
     add.onclick = () => files.click();
     files.onchange = () => { append(files.files); files.value = ""; };
     const zone = options.zone, hasFiles = (event) => event.dataTransfer && Array.from(event.dataTransfer.types).includes("Files");
@@ -197,7 +240,7 @@ _JS = r"""
     zone.addEventListener("dragleave", (event) => { if (!zone.contains(event.relatedTarget)) zone.classList.remove("is-dropping"); });
     zone.addEventListener("drop", (event) => { zone.classList.remove("is-dropping"); if (hasFiles(event)) { event.preventDefault(); append(event.dataTransfer.files); } });
     changed();
-    return { add: append, replace: replace, files: () => list.map((ref) => ref.file) };
+    return { add: append, replace: replace, ready: () => queue, files: () => list.map((ref) => ref.file) };
   }
   async function fileFrom(url) {
     const response = await fetch(url);
@@ -205,7 +248,7 @@ _JS = r"""
     const blob = await response.blob();
     return new File([blob], "image" + (TYPES[blob.type] || ".png"), { type: blob.type });
   }
-  const refs = referenceList(refsBox, { files: $("[data-ig-files]"), zone: form, before: 0, fail: (text) => fail(text),
+  const refs = referenceList(refsBox, { files: $("[data-ig-files]"), zone: form, before: 0, fail: (text) => fail(text), note: (text) => { $("[data-ig-ref-note]").textContent = text; },
     onchange: (n) => { $("[data-ig-ref-count]").textContent = n + " / " + config.max_references; } });
   document.addEventListener("paste", (event) => {
     const files = Array.from((event.clipboardData && event.clipboardData.files) || []);
@@ -316,7 +359,7 @@ _JS = r"""
     current.runs.forEach(send);
     renderHistory();
   }
-  form.addEventListener("submit", (event) => { event.preventDefault(); if (!busy()) start(chosenModels(), settings()); });
+  form.addEventListener("submit", async (event) => { event.preventDefault(); await refs.ready(); if (!busy()) start(chosenModels(), settings()); });
 
   // ---- rendering
   const ratio = (size) => /^\d+x\d+$/.test(size) ? size.replace("x", " / ") : "16 / 9";
@@ -491,7 +534,7 @@ _JS = r"""
   // ---- editor: paint over a part of an image and say what it should become
   const editForm = $("[data-ig-edit-form]"), stage = $("[data-ig-stage]"), photo = stage.querySelector("img"), paint = stage.querySelector("canvas"), ring = stage.querySelector(".ig-ring");
   const editFail = (text) => { $("[data-ig-edit-error]").textContent = text || ""; };
-  const editRefs = referenceList($("[data-ig-edit-refs]"), { files: $("[data-ig-edit-files]"), zone: editForm, before: 1, fail: editFail });
+  const editRefs = referenceList($("[data-ig-edit-refs]"), { files: $("[data-ig-edit-files]"), zone: editForm, before: 1, fail: editFail, note: (text) => { $("[data-ig-edit-note]").textContent = text; } });
   editForm.elements.prompt.addEventListener("input", () => editFail(""));
   let editing = null;   // {name, strokes, tool, busy}
   const brush = () => Number($("[data-ig-brush]").value) / 1000 * paint.width;
@@ -588,6 +631,7 @@ _JS = r"""
   }
   editForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    await editRefs.ready();
     const here = editing, wish = editForm.elements.prompt.value.trim();
     if (here.busy) return;
     if (!painted()) { editFail(L("先涂出要改的地方。", "Paint over the part to change first.")); return; }
@@ -616,7 +660,7 @@ _JS = r"""
     const run = runs[0];
     const files = await Promise.all(run.references.map((name) => fileFrom(referenceUrl(name))));
     setOutput(run.output);
-    refs.replace(files);
+    await refs.replace(files);
     prompt.value = run.prompt;
     for (const [name, value] of [["size", run.size], ["quality", run.quality], ["count", String(run.count)], ["frame_count", run.frame_count], ["frame_duration_ms", run.frame_duration_ms]]) {
       const field = form.elements[name];
@@ -654,7 +698,7 @@ _JS = r"""
       const screen = target.closest("[data-player]");
       if (target.dataset.do === "play") screen.play(screen.dataset.playing !== "1");
       if (target.dataset.do === "stop") screen.stopAt(Number(target.dataset.index));
-      if (target.dataset.do === "frame") { const file = await fileFrom(frameUrl(screen.dataset.player, screen.dataset.index)); back(); refs.add([file]); refsBox.scrollIntoView({ block: "nearest" }); }
+      if (target.dataset.do === "frame") { const file = await fileFrom(frameUrl(screen.dataset.player, screen.dataset.index)); back(); await refs.add([file]); refsBox.scrollIntoView({ block: "nearest" }); }
       if (target.dataset.do === "code") { await navigator.clipboard.writeText(await (await fetch(imageUrl(target.dataset.image))).text()); target.textContent = L("已复制", "Copied"); }
       if (target.dataset.do === "png") {
         const link = document.createElement("a"), hit = find(target.dataset.image);
@@ -744,6 +788,7 @@ def render_image_generation_page(payload: dict) -> str:
               <button type="button" class="ig-add" data-ig-add><b aria-hidden="true">+</b><span>添加</span></button>
             </div>
             <input type="file" data-ig-files accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="添加参考图" />
+            <div class="ig-meta" data-ig-ref-note role="status" data-i18n-skip style="color: var(--brand)"></div>
             <div class="ig-meta">可以拖进来或直接粘贴，拖动能调整顺序。在提示词里写「图 1」就能指定某一张。</div>
           </div>
           <fieldset class="ig-models">
@@ -826,6 +871,7 @@ def render_image_generation_page(payload: dict) -> str:
                 <div class="ig-ref is-source"><img alt="正在修改的图" data-ig-edit-source /><span>图 1，正在改</span></div>
                 <button type="button" class="ig-add" data-ig-add><b aria-hidden="true">+</b><span>添加参考</span></button>
               </div>
+              <div class="ig-meta" data-ig-edit-note role="status" data-i18n-skip style="color: var(--brand)"></div>
               <input type="file" data-ig-edit-files accept="image/png,image/jpeg,image/webp" multiple hidden aria-label="添加参考图" />
             </div>
             <label>图片模型<select name="model">{edit_models}</select></label>

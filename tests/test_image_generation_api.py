@@ -346,3 +346,12 @@ def test_a_gateway_that_ignores_the_format_is_recorded_as_what_it_sent(monkeypat
     run = TestClient(create_app()).post("/images/generate", data=form).json()["run"]
 
     assert run["output"] == "png" and run["images"][0].endswith(".png")
+
+
+def test_page_shrinks_large_photos_instead_of_refusing_them(monkeypatch, tmp_path) -> None:
+    _configure_env(monkeypatch, tmp_path)
+
+    html = TestClient(create_app()).get("/images/generate/view").text
+
+    assert "file = await shrink(file);" in html
+    assert "await refs.ready();" in html  # a click right after adding photos waits for them
