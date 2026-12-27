@@ -946,21 +946,21 @@ _JS = """
           ['chinese_captioned_video_url', '下载中文字幕 MP4'],
           ['english_subtitle_url', '下载英文 SRT'],
           ['chinese_subtitle_url', '下载中文 SRT'],
-        ].map(([key, label]) => item[key] ? '<a href="' + item[key] + '">' + label + '（第 ' + item.episode_no + ' 集）</a>' : '').join('');
+        ].map(([key, label]) => item[key] ? '<a data-save="video" href="' + item[key] + '">' + label + '（第 ' + item.episode_no + ' 集）</a>' : '').join('');
         const status = item.ready ? '已通过质量检查' : '部分交付件已准备';
         return '<article class="ft-output-card" data-delivery-episode="' + item.episode_no + '"><header><strong>第 ' + item.episode_no + ' 集交付件</strong><span>' + status + '</span></header><p>' + (links || '交付件仍在生成。') + '</p></article>';
       }).join('');
-      host.innerHTML = entries + (deliverySet.ready ? '<p><a href="' + (manifest.zip_url || '#') + '">下载全部交付物 ZIP</a></p>' : '');
+      host.innerHTML = entries + (deliverySet.ready ? '<p><a data-save="video" href="' + (manifest.zip_url || '#') + '">下载全部交付物 ZIP</a></p>' : '');
       return;
     }
     const languages = [['en', 'English output'], ['zh', 'Chinese output']];
     host.innerHTML = languages.map(([language, title]) => {
       const data = (manifest.languages || {})[language] || {}; const episodes = data.episodes || [];
-      const links = episodes.filter(item => item.ready).map(item => '<a href="' + item.video_url + '">下载 MP4（第 ' + item.episode_no + ' 集）</a><a href="' + item.subtitle_url + '">下载 SRT（第 ' + item.episode_no + ' 集）</a>').join('') + (language === 'zh' && data.cover_url ? '<a href="' + data.cover_url + '">下载封面</a>' : '');
+      const links = episodes.filter(item => item.ready).map(item => '<a data-save="video" href="' + item.video_url + '">下载 MP4（第 ' + item.episode_no + ' 集）</a><a data-save="video" href="' + item.subtitle_url + '">下载 SRT（第 ' + item.episode_no + ' 集）</a>').join('') + (language === 'zh' && data.cover_url ? '<a data-save="video" href="' + data.cover_url + '">下载封面</a>' : '');
       const pageTurn = episodes.map(item => item.page_turn || {}).find(item => item.preset);
       const transitionSummary = pageTurn ? '<p>页面转场：' + escapeHtml(pageTurn.preset) + ' · 已翻页 ' + escapeHtml(pageTurn.transition_count || 0) + ' 次 · 硬切 ' + escapeHtml(pageTurn.hard_cut_count || 0) + ' 次</p>' : '';
       return '<article class="ft-output-card" data-output-language="' + language + '"><header><strong>' + title + '</strong><span>' + (data.ready ? '已通过质量检查' : '处理中或缺少产物') + '</span></header><p>' + (links || '该语言的 MP4 与 SRT 尚未同时通过质量检查。') + '</p>' + transitionSummary + '</article>';
-    }).join('') + '<p><a href="' + (manifest.zip_url || '#') + '">下载全部交付物 ZIP</a></p>';
+    }).join('') + '<p><a data-save="video" href="' + (manifest.zip_url || '#') + '">下载全部交付物 ZIP</a></p>';
   }
   function loadDeliveryVariants() {
     if (!state.projectId) return;

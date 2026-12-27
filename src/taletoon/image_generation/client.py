@@ -31,27 +31,14 @@ class ImageGenerationError(RuntimeError):
     """Raised for safe-to-display image generation failures."""
 
 
-def load_env_files(cwd: Path | str = Path(".")) -> None:
-    root = Path(cwd)
-    for filename in (".env.local", ".env"):
-        path = root / filename
-        if not path.exists():
-            continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#") or "=" not in stripped:
-                continue
-            name, value = stripped.split("=", 1)
-            name = name.strip()
-            if name in os.environ:
-                continue
-            os.environ[name] = value.strip().strip("'\"")
-
-
 def resolve_api_key() -> str:
-    load_env_files()
+    # Read on every call and never copied into the process environment: values
+    # there win over .env, so later edits to .env would be ignored.
+    from taletoon.model_settings.service import read_env_file_values
+
+    file_values = read_env_file_values()
     for name in ("IMAGE_API_KEY", "OPENAI_API_KEY"):
-        value = os.environ.get(name)
+        value = os.environ.get(name) or file_values.get(name)
         if value:
             return value
     raise ImageGenerationError("Missing API key. Set IMAGE_API_KEY or OPENAI_API_KEY.")

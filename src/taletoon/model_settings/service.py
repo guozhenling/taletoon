@@ -41,7 +41,7 @@ class ProviderRuntimeConfig:
     api_key_source: str | None = None
 
 
-def _read_env_file_values() -> dict[str, str]:
+def read_env_file_values() -> dict[str, str]:
     values: dict[str, str] = {}
     for filename in (".env.local", ".env"):
         path = Path(filename)
@@ -57,7 +57,7 @@ def _read_env_file_values() -> dict[str, str]:
 
 
 def _has_any_env_key(*names: str) -> bool:
-    file_values = _read_env_file_values()
+    file_values = read_env_file_values()
     return any(bool(os.environ.get(name) or file_values.get(name)) for name in names)
 
 
@@ -92,7 +92,7 @@ def _first_secret_value(
 def resolve_provider_runtime_config(kind: Literal["image", "tts"]) -> ProviderRuntimeConfig:
     """Resolve a provider's runtime config. ``.env`` (and the process environment) is the only source."""
     settings = Settings()
-    file_values = _read_env_file_values()
+    file_values = read_env_file_values()
     if kind == "image":
         resolved_base_url, _ = _first_config_value(
             None, file_values, "IMAGE_API_BASE_URL", "IMAGE_BASE_URL", "OPENAI_BASE_URL"
@@ -156,7 +156,7 @@ def _multimodal_from_env(settings: Settings) -> SafeMultimodalModelSettings:
 
 
 def _image_from_env(settings: Settings) -> SafeImageModelSettings:
-    file_values = _read_env_file_values()
+    file_values = read_env_file_values()
     resolved_base_url, _ = _first_config_value(
         None, file_values, "IMAGE_API_BASE_URL", "IMAGE_BASE_URL", "OPENAI_BASE_URL"
     )
@@ -248,6 +248,14 @@ _FIELDS: list[tuple[str, str, list[tuple[str, tuple[str, ...], bool]]]] = [
             ("密钥", ("MULTIMODAL_API_KEY",), True),
         ],
     ),
+    (
+        "downloads",
+        "下载位置",
+        [
+            ("图片文件夹", ("IMAGE_DOWNLOAD_DIR",), False),
+            ("视频文件夹", ("VIDEO_DOWNLOAD_DIR",), False),
+        ],
+    ),
 ]
 
 _DEFAULTS = {
@@ -260,7 +268,7 @@ _DEFAULTS = {
 
 def effective_configuration() -> list[dict]:
     """Each setting as it is in effect, and where it comes from. Keys are shown only as set / not set."""
-    file_values = _read_env_file_values()
+    file_values = read_env_file_values()
     groups = []
     for kind, label, fields in _FIELDS:
         rows = []

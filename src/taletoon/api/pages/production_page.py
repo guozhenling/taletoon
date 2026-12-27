@@ -84,7 +84,7 @@ _BODY = """
     </section>
     <aside>
       <section class="pv-card">
-        <header><h2 data-pv-outputs-title></h2><a class="btn sm" data-pv-zip hidden></a></header>
+        <header><h2 data-pv-outputs-title></h2><a class="btn sm" data-pv-zip data-save="video" hidden></a></header>
         <ul class="pv-list" data-pv-outputs></ul>
         <details class="pv-adjust" data-pv-adjust hidden>
           <summary data-pv-adjust-title></summary>
@@ -266,7 +266,7 @@ _JS = r"""
   function renderOutputs(v) {
     var outputs = v.outputs || [];
     $('[data-pv-outputs]').innerHTML = outputs.map(function(o){
-      var right = o.ready ? '<span style="display:flex;gap:6px">' + (o.video_url ? '<a class="btn sm" href="' + esc(o.video_url) + '" download>MP4</a>' : '') + (o.subtitle_url ? '<a class="btn sm ghost" href="' + esc(o.subtitle_url) + '" download>SRT</a>' : '') + '</span>'
+      var right = o.ready ? '<span style="display:flex;gap:6px">' + (o.video_url ? '<a class="btn sm" href="' + esc(o.video_url) + '" data-save="video" download>MP4</a>' : '') + (o.subtitle_url ? '<a class="btn sm ghost" href="' + esc(o.subtitle_url) + '" data-save="video" download>SRT</a>' : '') + '</span>'
         : '<span class="pv-badge">' + esc(L('未完成', 'Not ready')) + '</span>';
       return '<li><span><strong>' + esc(L(o.name, o.name_en)) + '</strong><small>' + esc(o.ready ? L('视频与字幕已通过检查', 'Video and subtitles passed checks') : L('配音与合成完成后可下载', 'Available after narration and rendering')) + '</small></span>' + right + '</li>';
     }).join('') || '<li><small>' + esc(L('交付文件会在合成完成后出现。', 'Files appear after rendering.')) + '</small></li>';

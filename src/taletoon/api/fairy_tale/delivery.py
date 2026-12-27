@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi.responses import Response
 
 from taletoon.api.fairy_tale.common import (
     DeliveryVariantCreateRequest,
@@ -22,6 +22,7 @@ from taletoon.db.models import (
     StoryEpisodeRecord,
 )
 from taletoon.db.session import session_scope
+from taletoon.downloads import deliver
 from taletoon.picturebook.repositories import (
     get_picturebook_project,
 )
@@ -295,18 +296,25 @@ async def import_narration_revision_srt(
 
 
 @router.get("/{project_id}/readable-delivery/{language}/{kind}", summary="下载童话 MP4 或 SRT")
+@router.post("/{project_id}/readable-delivery/{language}/{kind}", summary="把童话 MP4 或 SRT 存到 VIDEO_DOWNLOAD_DIR")
 def download_readable_delivery_file(
+    request: Request,
     project_id: str,
     language: str,
     kind: str,
     episode_no: int = Query(default=1, ge=1),
-) -> FileResponse:
-    from taletoon.picturebook.readable_delivery import build_readable_delivery_package, get_delivery_file
+) -> Response:
+    from taletoon.picturebook.readable_delivery import (
+        build_readable_delivery_package,
+        get_delivery_file,
+        story_folder,
+    )
 
     try:
         with session_scope(Settings().database_url) as session:
             package = build_readable_delivery_package(session, project_id)
             path = get_delivery_file(package, language, kind, episode_no)
+            folder = story_folder(session, project_id)
     except LookupError as exc:
         raise _http_404(str(exc)) from exc
     except RuntimeError as exc:
@@ -318,22 +326,28 @@ def download_readable_delivery_file(
         if kind == "cover"
         else "application/x-subrip"
     )
-    return FileResponse(path, media_type=media_type, filename=path.name)
+    return deliver(request, path, name=path.name, media_type=media_type, kind="video", subfolder=folder)
 
 
 @router.get("/{project_id}/readable-delivery.zip", summary="下载童话全部 MP4 和 SRT")
-def download_readable_delivery_zip(project_id: str) -> FileResponse:
-    from taletoon.picturebook.readable_delivery import build_delivery_zip, build_readable_delivery_package
+@router.post("/{project_id}/readable-delivery.zip", summary="把童话全部 MP4 和 SRT 存到 VIDEO_DOWNLOAD_DIR")
+def download_readable_delivery_zip(request: Request, project_id: str) -> Response:
+    from taletoon.picturebook.readable_delivery import (
+        build_delivery_zip,
+        build_readable_delivery_package,
+        story_folder,
+    )
 
     try:
         with session_scope(Settings().database_url) as session:
             package = build_readable_delivery_package(session, project_id)
             zip_path = build_delivery_zip(package)
+            folder = story_folder(session, project_id)
     except LookupError as exc:
         raise _http_404(str(exc)) from exc
     except RuntimeError as exc:
         raise _http_409(str(exc)) from exc
-    return FileResponse(zip_path, media_type="application/zip", filename=zip_path.name)
+    return deliver(request, zip_path, name=zip_path.name, media_type="application/zip", kind="video", subfolder=folder)
 
 
 __all__ = ["router"]

@@ -19,6 +19,7 @@ from taletoon.db.models import (
     StoryLibraryItem,
     StorySeriesChapterRun,
 )
+from taletoon.downloads import join_name
 from taletoon.picturebook.fairy_tale_intro_package import english_story_title
 from taletoon.picturebook.storage import get_picturebook_output_root
 from taletoon.story_library.odyssey_catalog import get_odyssey_chapter
@@ -43,10 +44,8 @@ def readable_delivery_filename(
     suffix = str(extension or "").lstrip(".")
     if not suffix:
         raise ValueError("delivery filename requires an extension")
-    return (
-        f"{_safe_name(series_title, 'series')}__第{int(chapter_no):02d}章__"
-        f"{_safe_name(chapter_title, 'chapter')}__{_safe_name(language, 'language')}.{suffix}"
-    )
+    stem = _chapter_stem((series_title, chapter_no, chapter_title))
+    return f"{join_name(stem, _safe_name(language, 'language'))}.{suffix}"
 
 
 def _chapter_delivery_context(project: PicturebookProject) -> tuple[str, int, str] | None:
@@ -85,9 +84,20 @@ def _variant_chapter_context(
     return "奥德赛", chapter.chapter_no, chapter.title_zh
 
 
-def _chapter_stem(context: tuple[str, int, str], language: str, extension: str) -> str:
-    filename = readable_delivery_filename(*context, language, extension)
-    return filename.rsplit(".", 1)[0]
+def _chapter_stem(context: tuple[str, int, str]) -> str:
+    series_title, chapter_no, chapter_title = context
+    return join_name(
+        _safe_name(series_title, "series"), f"第{int(chapter_no):02d}章", _safe_name(chapter_title, "chapter")
+    )
+
+
+def _repeat_zh(sequence: int) -> str:
+    """Only a second or later production of a story needs a number to tell it apart."""
+    return f"第{sequence}次制作" if sequence > 1 else ""
+
+
+def _repeat_en(sequence: int) -> str:
+    return f"Production {sequence}" if sequence > 1 else ""
 
 
 def _artifact_path(session, project_id: str, entry: dict[str, Any], kind: str) -> Path | None:
@@ -253,16 +263,16 @@ class _DeliveryNaming:
 
     @property
     def chinese_base(self) -> str:
-        return f"{_safe_name(self.source_title, 'fairy-tale')}__第{self.sequence:02d}次制作"
+        return join_name(_safe_name(self.source_title, "fairy-tale"), _repeat_zh(self.sequence))
 
     def chinese_episode_prefix(self, episode: int) -> str:
-        return f"{self.chinese_base}__第{episode:02d}集__"
+        return f"{self.chinese_base} - 第{episode:02d}集 - "
 
     english_title: str = ""
 
     def english_episode_prefix(self, episode: int) -> str:
         english_title = _safe_name(self.english_title or english_story_title(self.source_title), "fairy-tale")
-        return f"{english_title}__Production_{self.sequence:02d}__Episode_{episode:02d}__"
+        return f"{join_name(english_title, _repeat_en(self.sequence), f'Episode {episode:02d}')} - "
 
 
 def _chinese_title(project: PicturebookProject) -> str:
@@ -318,8 +328,9 @@ def download_filename(session, asset: PicturebookAsset) -> str | None:
 
     Files on disk keep their working names (final-burned.mp4, subtitles.srt);
     what reaches the person carries the story, the production, the episode,
-    the language and the version, e.g. 商人阿里·科吉亚__第02次制作__第01集__中文字幕版.mp4
-    or "Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4".
+    the language and the version, e.g. 商人阿里·科吉亚 - 第2次制作 - 第01集 - 中文字幕版.mp4
+    or "Ali Cogia and the Jar of Olives - Episode 01 - English.mp4" (the number of
+    the production is left out for the first one).
     Returns None for anything that is not a finished video or subtitle file.
     """
     path = Path(asset.path)
@@ -348,17 +359,21 @@ def download_filename(session, asset: PicturebookAsset) -> str | None:
     if language == "zh":
         tag = "中文字幕" if kind == "subtitle" else "中文字幕版" if captioned else "中文版"
         if chapter:
-            return f"{_chapter_stem(chapter, '中文', suffix)}__{tag}{suffix}"
-        sequence = production_sequence(session, project)
-        return (
-            f"{_safe_name(_chinese_title(project), '童话')}__第{sequence:02d}次制作__第{episode:02d}集__{tag}{suffix}"
-        )
-    tag = "EN_Subtitles" if kind == "subtitle" else "English_Subtitled" if captioned else "English"
+            return join_name(_chapter_stem(chapter), tag) + suffix
+        repeat = _repeat_zh(production_sequence(session, project))
+        return join_name(_safe_name(_chinese_title(project), "童话"), repeat, f"第{episode:02d}集", tag) + suffix
+    tag = "English subtitles" if kind == "subtitle" else "English subtitled" if captioned else "English"
     if chapter:
-        return f"{_chapter_stem(chapter, 'English', suffix)}__{tag}{suffix}"
+        return join_name(_chapter_stem(chapter), tag) + suffix
     title = _safe_name(english_title(session, project), "fairy-tale")
-    sequence = production_sequence(session, project)
-    return f"{title}__Production_{sequence:02d}__Episode_{episode:02d}__{tag}{suffix}"
+    repeat = _repeat_en(production_sequence(session, project))
+    return join_name(title, repeat, f"Episode {episode:02d}", tag) + suffix
+
+
+def story_folder(session, project_id: str) -> str:
+    """The folder a story's downloads are collected in: its Chinese title."""
+    project = session.query(PicturebookProject).filter_by(project_id=project_id).one_or_none()
+    return _safe_name(_chinese_title(project), "童话") if project is not None else "童话"
 
 
 def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage:
@@ -377,7 +392,7 @@ def build_readable_delivery_package(session, project_id: str) -> DeliveryPackage
     sequence = production_sequence(session, project)
     date_text = (project.created_at.date() if project.created_at else None) or __import__("datetime").date.today()
     root = get_picturebook_output_root().resolve() / "deliveries"
-    directory = root / f"{_safe_name(source_title, 'fairy-tale')}__第{sequence:02d}次制作__{date_text.isoformat()}"
+    directory = root / join_name(_safe_name(source_title, "fairy-tale"), _repeat_zh(sequence), date_text.isoformat())
     naming = _DeliveryNaming(project, directory, source_title, sequence, english_title(session, project))
     manifest: dict[str, Any] = {
         "project_id": project_id,
@@ -460,19 +475,19 @@ def _copy_delivery_set_episode(
     chinese_prefix = naming.chinese_episode_prefix(episode)
     english_prefix = naming.english_episode_prefix(episode)
     if chapter_context:
-        chinese_prefix = _chapter_stem(chapter_context, "中文", "mp4") + "__"
-        english_prefix = _chapter_stem(chapter_context, "English", "mp4") + "__"
+        chinese_prefix = _chapter_stem(chapter_context) + " - "
+        english_prefix = _chapter_stem(chapter_context) + " - "
     names = {
-        "english_video": directory / "English" / f"{english_prefix}EN_No_Subtitles.mp4",
+        "english_video": directory / "English" / f"{english_prefix}English no subtitles.mp4",
         "chinese_video": directory / "中文" / f"{chinese_prefix}中文无字幕.mp4",
         "chinese_captioned_video": directory / "中文" / f"{chinese_prefix}中文字幕.mp4",
-        "english_subtitle": directory / "English" / f"{english_prefix}EN_Subtitles.srt",
+        "english_subtitle": directory / "English" / f"{english_prefix}English subtitles.srt",
         "chinese_subtitle": directory / "中文" / f"{chinese_prefix}中文字幕.srt",
     }
     if bilingual:
         names["english_bilingual_video"] = directory / "English" / f"{english_prefix}中文片头英文正文.mp4"
         names["english_bilingual_captioned_video"] = (
-            directory / "English" / f"{english_prefix}中文片头英文正文__中英字幕.mp4"
+            directory / "English" / f"{english_prefix}中文片头英文正文 - 中英字幕.mp4"
         )
         names["english_bilingual_subtitle"] = directory / "English" / f"{english_prefix}中英双语字幕.srt"
     artifacts: dict[str, str] = {}
@@ -496,12 +511,12 @@ def _copy_language_episodes(
         if language == "zh":
             prefix = naming.chinese_episode_prefix(episode)
             if chapter_context:
-                prefix = _chapter_stem(chapter_context, "中文", "mp4") + "__"
+                prefix = _chapter_stem(chapter_context) + " - "
             video_name, subtitle_name = prefix + "中文.mp4", prefix + "中文字幕.srt"
         else:
             # English names never use the chapter stem (historical behaviour).
             prefix = naming.english_episode_prefix(episode)
-            video_name, subtitle_name = prefix + "EN.mp4", prefix + "EN_Subtitles.srt"
+            video_name, subtitle_name = prefix + "English.mp4", prefix + "English subtitles.srt"
         item = {
             "episode_no": episode,
             "ready": bool(row["ready"]),
@@ -541,9 +556,9 @@ def _copy_portrait_cover(session, project_id: str, naming: _DeliveryNaming, chap
         valid = False
     if not valid:
         return None
-    cover_name = f"{naming.chinese_base}__竖版封面.jpg"
+    cover_name = f"{naming.chinese_base} - 竖版封面.jpg"
     if chapter_context:
-        cover_name = _chapter_stem(chapter_context, "中文", "jpg") + "__竖版封面.jpg"
+        cover_name = _chapter_stem(chapter_context) + " - 竖版封面.jpg"
     target = naming.directory / "封面" / cover_name
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(portrait.path, target)
@@ -593,7 +608,7 @@ def get_delivery_file(package: DeliveryPackage, language: str, kind: str, episod
 def build_delivery_zip(package: DeliveryPackage) -> Path:
     if not package.manifest.get("zip_ready"):
         raise RuntimeError("中英文 MP4 和 SRT 尚未全部准备完成")
-    zip_path = package.directory.with_suffix(".zip")
+    zip_path = package.directory.with_name(package.directory.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         delivery_set = dict(package.manifest.get("delivery_set") or {})
         if delivery_set:
@@ -620,4 +635,5 @@ __all__ = [
     "get_delivery_file",
     "production_sequence",
     "readable_delivery_filename",
+    "story_folder",
 ]

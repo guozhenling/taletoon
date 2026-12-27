@@ -90,9 +90,9 @@ def test_each_story_and_each_production_gets_its_own_name(db_session) -> None:
         for project in ("p-ali-1", "p-ali-2", "p-aladdin")
     }
     assert names == {
-        "p-ali-1": "商人阿里·科吉亚__第01次制作__第01集__中文字幕版.mp4",
-        "p-ali-2": "商人阿里·科吉亚__第02次制作__第01集__中文字幕版.mp4",
-        "p-aladdin": "阿拉丁与神灯__第01次制作__第01集__中文字幕版.mp4",
+        "p-ali-1": "商人阿里·科吉亚 - 第01集 - 中文字幕版.mp4",
+        "p-ali-2": "商人阿里·科吉亚 - 第2次制作 - 第01集 - 中文字幕版.mp4",
+        "p-aladdin": "阿拉丁与神灯 - 第01集 - 中文字幕版.mp4",
     }
     assert len(set(names.values())) == 3
 
@@ -101,20 +101,20 @@ def test_versions_and_languages_are_named_plainly(db_session) -> None:
     _seed(db_session)
     assert (
         download_filename(db_session, _asset(db_session, "p-ali-2", "zh", "final.mp4"))
-        == "商人阿里·科吉亚__第02次制作__第01集__中文版.mp4"
+        == "商人阿里·科吉亚 - 第2次制作 - 第01集 - 中文版.mp4"
     )
     assert (
         download_filename(db_session, _asset(db_session, "p-ali-2", "zh", "subtitles.srt", "subtitle"))
-        == "商人阿里·科吉亚__第02次制作__第01集__中文字幕.srt"
+        == "商人阿里·科吉亚 - 第2次制作 - 第01集 - 中文字幕.srt"
     )
     # English files use the generated child-friendly title, not the old book title
     assert (
         download_filename(db_session, _asset(db_session, "p-ali-2", "en", "final-with-intro.mp4"))
-        == "Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4"
+        == "Ali Cogia and the Jar of Olives - Production 2 - Episode 01 - English.mp4"
     )
     # without a generated title the story library's English title is used
     assert download_filename(db_session, _asset(db_session, "p-ali-1", "en", "subtitles.srt", "subtitle")) == (
-        "The Story of Ali Colia__Production_01__Episode_01__EN_Subtitles.srt"
+        "The Story of Ali Colia - Episode 01 - English subtitles.srt"
     )
 
 
@@ -123,7 +123,7 @@ def test_odyssey_chapters_keep_their_chapter_names(db_session) -> None:
     project.story_brief = {"source_id": "odyssey-03"}
     db_session.flush()
     name = download_filename(db_session, _asset(db_session, "p-ody", "zh", "final-burned.mp4"))
-    assert name.startswith("奥德赛__第03章__") and name.endswith("__中文字幕版.mp4")
+    assert name.startswith("奥德赛 - 第03章 - ") and name.endswith(" - 中文字幕版.mp4")
 
 
 def test_working_files_keep_their_own_names(db_session) -> None:
@@ -152,4 +152,34 @@ def test_the_download_link_sends_the_readable_name(tmp_path, monkeypatch) -> Non
         asset_id = asset.asset_id
     response = TestClient(create_app()).get(f"/picturebooks/assets/{asset_id}/file")
     assert response.status_code == 200
-    assert "商人阿里·科吉亚__第02次制作__第01集__中文字幕版.mp4" in unquote(response.headers["content-disposition"])
+    assert "商人阿里·科吉亚 - 第2次制作 - 第01集 - 中文字幕版.mp4" in unquote(response.headers["content-disposition"])
+
+
+def test_a_chosen_folder_gets_the_file_under_its_story(tmp_path, monkeypatch) -> None:
+    from taletoon.api.main import create_app
+
+    database_url = f"sqlite+pysqlite:///{tmp_path / 'dl.db'}"
+    chosen = tmp_path / "My Movies 视频"
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("VIDEO_DOWNLOAD_DIR", str(chosen))
+    monkeypatch.chdir(tmp_path)
+    with session_scope(database_url) as session:
+        _seed(session)
+        asset = _asset(session, "p-ali-1", "zh", "final-burned.mp4")
+        file_path = tmp_path / asset.path
+        file_path.parent.mkdir(parents=True)
+        file_path.write_bytes(b"mp4")
+        url = f"/picturebooks/assets/{asset.asset_id}/file"
+    client = TestClient(create_app())
+    name = "商人阿里·科吉亚 - 第01集 - 中文字幕版.mp4"
+
+    first = client.post(url).json()
+    assert first == {"name": name, "folder": str(chosen / "商人阿里·科吉亚")}
+    assert (chosen / "商人阿里·科吉亚" / name).read_bytes() == b"mp4"
+    assert client.post(url).json()["name"] == name  # the same file is not copied twice
+
+    file_path.write_bytes(b"a new cut")
+    assert client.post(url).json()["name"] == "商人阿里·科吉亚 - 第01集 - 中文字幕版 (2).mp4"
+    assert (chosen / "商人阿里·科吉亚" / name).read_bytes() == b"mp4"  # never overwritten
+    assert client.get(url).content == b"a new cut"  # the plain link still works
+    assert sorted(path.suffix for path in (chosen / "商人阿里·科吉亚").iterdir()) == [".mp4", ".mp4"]

@@ -43,14 +43,39 @@ WORKBENCH_JS = r"""
   function parseCsv(value){ return String(value || "").split(",").map(function(s){return s.trim();}).filter(Boolean); }
   function enc(s){ return encodeURIComponent(String(s == null ? "" : s)); }
 
-  function showToast(message, kind){
+  function showToast(message, kind, milliseconds){
     const toast = qs("[data-toast]");
     if(!toast) { window.console && console.warn(message); return; }
     toast.textContent = message;
     toast.dataset.kind = kind || "info";
     toast.hidden = false;
-    setTimeout(function(){ toast.hidden = true; }, 2600);
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function(){ toast.hidden = true; }, milliseconds || 2600);
   }
+
+  // Download links carry data-save="image" or "video". When .env names a folder
+  // for that kind, the file is saved there instead of going through the browser.
+  function saidWhere(saved){
+    showToast((window.UI_LANG === "en" ? "Saved: " : "已保存：") + saved.folder + "/" + saved.name, "success", 7000);
+  }
+  function saveTo(url, options){
+    showToast(window.UI_LANG === "en" ? "Saving…" : "正在保存…", "info", 600000);
+    return fetch(url, Object.assign({ method: "POST" }, options || {})).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(body){
+        if(!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : "HTTP " + r.status);
+        saidWhere(body);
+      });
+    }).catch(function(problem){ showToast((window.UI_LANG === "en" ? "Not saved: " : "没有保存：") + problem.message, "error", 10000); });
+  }
+  window.TaleToonSave = saveTo;
+  document.addEventListener("click", function(event){
+    const link = event.target.closest && event.target.closest("a[data-save]");
+    if(!link || !(window.__DOWNLOADS__ || {})[link.dataset.save] || event.defaultPrevented || event.metaKey || event.ctrlKey) return;
+    event.preventDefault();
+    if(link.dataset.saving) return;
+    link.dataset.saving = "1";
+    saveTo(link.href).finally(function(){ delete link.dataset.saving; });
+  });
   function copyText(text, button){
     navigator.clipboard.writeText(String(text || "")).then(function(){
       if(button){ const old = button.textContent; button.textContent = "已复制"; setTimeout(function(){ button.textContent = old; }, 1200); }

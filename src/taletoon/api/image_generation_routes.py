@@ -3,17 +3,20 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 import re
+import tempfile
 import time
 from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from taletoon.api.pages.image_generation_page import render_image_generation_page
 from taletoon.config import Settings
+from taletoon.downloads import deliver, save_copy
 from taletoon.image_generation.client import ImageGenerationError, generate_image_bytes
-from taletoon.image_generation.history import MASKS, REFERENCES, list_batches, save_reference, save_run
+from taletoon.image_generation.history import MASKS, REFERENCES, find_run, list_batches, save_reference, save_run
+from taletoon.image_generation.naming import picture_name
 from taletoon.image_generation.pixels import edit_mask, edit_source, gif_durations, gif_frame
 from taletoon.image_generation.schemas import (
     ALLOWED_IMAGE_SUFFIXES,
@@ -212,19 +215,43 @@ def reference_image(filename: str) -> FileResponse:
     return FileResponse(path, media_type=_MEDIA_TYPES[path.suffix.lower()])
 
 
+def _download_name(filename: str) -> str:
+    run = find_run(OUTPUT_DIR, filename)
+    return picture_name(run, filename) if run else filename
+
+
 @router.get("/images/generated/{filename}")
-def download_generated_image(filename: str, download: bool = False) -> FileResponse:
+@router.post("/images/generated/{filename}", summary="把图片存到 IMAGE_DOWNLOAD_DIR")
+def download_generated_image(request: Request, filename: str, download: bool = False) -> Response:
     path = resolve_generated_image(filename, output_dir=OUTPUT_DIR)
     if path is None or path.suffix.lower() not in _GENERATED_TYPES:
         raise HTTPException(status_code=404, detail="Generated image not found")
-    disposition = "attachment" if download else "inline"
-    return FileResponse(
+    saving = download or request.method == "POST"
+    return deliver(
+        request,
         path,
+        name=_download_name(filename) if saving else filename,
         media_type=_GENERATED_TYPES[path.suffix.lower()],
-        filename=filename,
-        content_disposition_type=disposition,
+        kind="image",
+        inline=not saving,
         headers=_SVG_HEADERS if path.suffix.lower() == ".svg" else None,
     )
+
+
+@router.post("/images/generated/{filename}/png", summary="把 SVG 转成的 PNG 存到 IMAGE_DOWNLOAD_DIR")
+async def save_svg_as_png(filename: str, image: UploadFile = File(...)) -> dict[str, str]:
+    """The page draws the PNG (it can render SVG); this only names and saves it."""
+    path = resolve_generated_image(filename, output_dir=OUTPUT_DIR)
+    if path is None or path.suffix.lower() != ".svg":
+        raise HTTPException(status_code=404, detail="Generated image not found")
+    data = await image.read()
+    if not data.startswith(b"\x89PNG") or len(data) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PNG 读不出来")
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "image.png"
+        source.write_bytes(data)
+        saved = save_copy(source, str(Path(_download_name(filename)).with_suffix(".png")), "image")
+    return {"name": saved.name, "folder": str(saved.parent)}
 
 
 def _gif(filename: str) -> Path:

@@ -44,6 +44,9 @@ class Settings(BaseSettings):
         "gpt-image-2.6-flare,gpt-image-2.6-sunburst,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2"
     )
     image_api_key: str | None = None
+    # Where "Download" saves. Empty: the browser decides, as with any website.
+    image_download_dir: str = ""
+    video_download_dir: str = ""
     # Exact 16:9 size(s) the image model accepts, e.g. "2048x1152" (first one is
     # used for comic pages). Used when the model-settings page has no profile.
     image_canvas_size: str = ""

@@ -261,6 +261,26 @@ def _check_ffmpeg() -> CheckResult:
     return CheckResult("ffmpeg", "视频合成工具 ffmpeg", "ffmpeg", OK, "已安装。")
 
 
+def _check_downloads() -> list[CheckResult]:
+    """Only the folders that are set; without one, the browser handles downloads."""
+    from taletoon.downloads import folder_for, folder_problem
+
+    results = []
+    for kind, label, label_en, env in (
+        ("image", "图片文件夹", "Folder for images", "IMAGE_DOWNLOAD_DIR"),
+        ("video", "视频文件夹", "Folder for videos", "VIDEO_DOWNLOAD_DIR"),
+    ):
+        if folder_for(kind) is None:
+            continue
+        problem = folder_problem(kind)
+        results.append(
+            CheckResult(f"{kind}_folder", label, label_en, WARN, f"存不进去：{problem}", f"检查 .env 的 {env}。", False)
+            if problem
+            else CheckResult(f"{kind}_folder", label, label_en, OK, f"下载会存到 {folder_for(kind)}。", required=False)
+        )
+    return results
+
+
 def check_providers(
     *,
     transport: httpx.BaseTransport | None = None,
@@ -297,7 +317,7 @@ def check_providers(
             ),
             _check_ffmpeg(),
         ]
-    return results
+    return results + _check_downloads()
 
 
 # --------------------------------------------------------------- preflight

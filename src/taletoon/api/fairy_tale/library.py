@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from taletoon.api.fairy_tale.common import (
     _http_400,
@@ -31,6 +31,7 @@ from taletoon.db.models import (
     WorkbenchTask,
 )
 from taletoon.db.session import session_scope
+from taletoon.downloads import deliver
 from taletoon.picturebook.fairy_tale_models import StorySourceReviewStatus
 from taletoon.picturebook.fairy_tale_repositories import (
     get_latest_adaptation,
@@ -75,16 +76,23 @@ def fairy_tale_comic_view() -> HTMLResponse:
 
 
 @router.get("/assets/{asset_id}/file", summary="预览受控绘本资产文件")
-def preview_picturebook_asset(asset_id: str) -> FileResponse:
+@router.post("/assets/{asset_id}/file", summary="把成片或字幕存到 VIDEO_DOWNLOAD_DIR")
+def preview_picturebook_asset(request: Request, asset_id: str) -> Response:
     with session_scope(Settings().database_url) as session:
         asset = session.query(PicturebookAsset).filter_by(asset_id=asset_id).one_or_none()
         if asset is None:
             raise _http_404("资产不存在")
         path = _resolve_safe_picturebook_asset_path(asset)
-        from taletoon.picturebook.readable_delivery import download_filename
+        from taletoon.picturebook.readable_delivery import download_filename, story_folder
 
-        name = download_filename(session, asset) or path.name
-        return FileResponse(path, media_type=asset.mime_type or "application/octet-stream", filename=name)
+        return deliver(
+            request,
+            path,
+            name=download_filename(session, asset) or path.name,
+            media_type=asset.mime_type or "application/octet-stream",
+            kind="video",
+            subfolder=story_folder(session, asset.project_id),
+        )
 
 
 @router.get("/fairy-tale-voices", summary="已缓存的童话配音选项")

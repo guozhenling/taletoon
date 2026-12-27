@@ -86,7 +86,7 @@ chmod +x run-web.sh         # once, if your checkout lost the executable bit
 ./run-web.sh                # opens http://127.0.0.1:8000  (PORT=… to change; API docs at /docs)
 ```
 
-In the workbench, open **Story library**, pick a story and start a production. Watch it on its production page. Downloads are named after the story, the production number, the episode and the version, for example `Ali Cogia and the Jar of Olives__Production_02__Episode_01__English.mp4`.
+In the workbench, open **Story library**, pick a story and start a production. Watch it on its production page. Downloads are named after the story, the episode and the version, for example `Ali Cogia and the Jar of Olives - Episode 01 - English.mp4`; a second production of the same story adds `Production 2`. Pictures from the image tool are named after the prompt, the model and the time.
 
 `./run-web.sh --dev` reloads on code changes; plain `./run-web.sh` does not, so a `git pull` never restarts a running production. `./run-web.sh --reset-db` starts over. It moves the old database and `outputs/` to `work/backups/<time>/`. Without API keys you can still browse the story library. A step that needs a missing provider stops with a plain-language explanation on the production page.
 
@@ -100,6 +100,7 @@ All settings live in `.env`, and nowhere else. Most are read when a step starts,
 |---|---|---|
 | Text model (planning, storyboard, checks) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` | Required |
 | Image model (character sheets, comic pages, cover) | `IMAGE_BASE_URL`, `IMAGE_MODEL`, `IMAGE_API_KEY`, `IMAGE_CANVAS_SIZE` | Required |
+| Where downloads go | `IMAGE_DOWNLOAD_DIR`, `VIDEO_DOWNLOAD_DIR` | Optional: a folder that **Download** saves to directly (videos in one subfolder per story). Empty: the browser decides |
 | Models offered on the image tool page | `IMAGE_MODELS` (comma separated) | Optional: productions always use `IMAGE_MODEL` |
 | Narration (OpenAI-compatible or Google Cloud TTS) | `TTS_PROVIDER`, `TTS_BASE_URL`, `TTS_MODEL`, `TTS_API_KEY` | Required |
 | Multimodal reviewer (character consistency) | `MULTIMODAL_BASE_URL`, `MULTIMODAL_MODEL`, `MULTIMODAL_API_KEY` | Recommended: without it pages are not reviewed |

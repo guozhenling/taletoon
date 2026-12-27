@@ -248,6 +248,7 @@ details.diag pre, .prompt-block pre {
   position: fixed; bottom: var(--space-6); left: 50%; transform: translateX(-50%); z-index: 60;
   padding: 10px var(--space-4); border-radius: var(--radius-sm); background: var(--ink); color: var(--on-nav);
   font: 500 13px/20px var(--font-sans); box-shadow: var(--shadow-overlay);
+  max-width: min(720px, calc(100vw - 32px)); overflow-wrap: anywhere;
 }
 [data-toast][data-kind="error"] { background: var(--danger); color: #fff; }
 [data-toast][data-kind="success"] { background: var(--success); color: #fff; }

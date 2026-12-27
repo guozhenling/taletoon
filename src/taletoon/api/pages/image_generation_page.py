@@ -364,7 +364,7 @@ _JS = r"""
   // ---- rendering
   const ratio = (size) => /^\d+x\d+$/.test(size) ? size.replace("x", " / ") : "16 / 9";
   const button = (action, text, extra) => '<button type="button" class="btn" data-do="' + action + '" ' + (extra || "") + '>' + text + '</button>';
-  const download = (name, text, kind) => '<a class="btn' + (kind || "") + '" href="' + imageUrl(name) + '?download=1">' + text + '</a>';
+  const download = (name, text, kind) => '<a class="btn' + (kind || "") + '" data-save="image" href="' + imageUrl(name) + '?download=1">' + text + '</a>';
   const vector = (name, alt) => '<button type="button" class="ig-frame ig-vector" data-open="' + esc(name) + '" aria-label="' + L("放大查看", "View large") + '"><img alt="' + esc(alt) + '" src="' + imageUrl(name) + '"><img alt="" src="' + imageUrl(name) + '"><img alt="" src="' + imageUrl(name) + '"></button>';
   const vectorButtons = (name) => download(name, L("下载 SVG", "Download SVG")) + button("code", L("复制代码", "Copy code"), 'data-image="' + esc(name) + '"') + button("png", L("另存 PNG", "Save as PNG"), 'data-image="' + esc(name) + '"');
 
@@ -701,11 +701,18 @@ _JS = r"""
       if (target.dataset.do === "frame") { const file = await fileFrom(frameUrl(screen.dataset.player, screen.dataset.index)); back(); await refs.add([file]); refsBox.scrollIntoView({ block: "nearest" }); }
       if (target.dataset.do === "code") { await navigator.clipboard.writeText(await (await fetch(imageUrl(target.dataset.image))).text()); target.textContent = L("已复制", "Copied"); }
       if (target.dataset.do === "png") {
-        const link = document.createElement("a"), hit = find(target.dataset.image);
-        link.href = URL.createObjectURL(await svgToPng(target.dataset.image, hit ? hit.run.size : ""));
-        link.download = target.dataset.image.replace(/\.svg$/, ".png");
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        const hit = find(target.dataset.image), png = await svgToPng(target.dataset.image, hit ? hit.run.size : "");
+        if (window.__DOWNLOADS__.image) {
+          const body = new FormData();
+          body.append("image", png, "image.png");
+          await window.TaleToonSave(imageUrl(target.dataset.image) + "/png", { body: body });
+        } else {
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(png);
+          link.download = target.dataset.image.replace(/\.svg$/, ".png");
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+        }
       }
       if (target.dataset.do === "copy") { await navigator.clipboard.writeText(target.dataset.text); target.textContent = L("已复制", "Copied"); }
       if (target.dataset.do === "example") {

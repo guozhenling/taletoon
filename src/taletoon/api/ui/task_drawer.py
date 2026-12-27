@@ -44,6 +44,5 @@ def render_task_drawer(payload: dict | None = None) -> str:
         f'<p class="task-meta">阶段：<span data-task-stage>{stage}</span></p>'
         '<a class="btn sm" href="/tasks/view">查看全部任务</a>'
         "</div>"
-        "<div data-toast hidden></div>"
         "</aside>"
     )

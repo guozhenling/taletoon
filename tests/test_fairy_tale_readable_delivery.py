@@ -12,7 +12,7 @@ from taletoon.picturebook.readable_delivery import (
 
 
 def test_readable_delivery_filename_contains_series_chapter_title_language_and_extension() -> None:
-    assert readable_delivery_filename("奥德赛", 4, "独眼巨人", "中文", "mp4") == "奥德赛__第04章__独眼巨人__中文.mp4"
+    assert readable_delivery_filename("奥德赛", 4, "独眼巨人", "中文", "mp4") == "奥德赛 - 第04章 - 独眼巨人 - 中文.mp4"
 
 
 def test_series_variant_context_is_not_taken_from_project_global_source() -> None:
@@ -244,7 +244,7 @@ def test_builds_delivery_set_when_completed_files_have_a_stale_variant_status(
         "chinese_subtitle",
         "english_bilingual_subtitle",
     }
-    assert get_delivery_file(package, "en", "plain_video").name.endswith("EN_No_Subtitles.mp4")
+    assert get_delivery_file(package, "en", "plain_video").name.endswith("English no subtitles.mp4")
     assert get_delivery_file(package, "zh", "video").name.endswith("中文无字幕.mp4")
     assert get_delivery_file(package, "zh", "cover").name.endswith("竖版封面.jpg")
     assert sorted(path.suffix for path in package.directory.rglob("*") if path.is_file()) == [
@@ -462,7 +462,7 @@ def test_delivery_set_includes_bilingual_english_variant_and_cover_in_zip(db_ses
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
     assert any(name.endswith("中文片头英文正文.mp4") for name in names)
-    assert any(name.endswith("中文片头英文正文__中英字幕.mp4") for name in names)
+    assert any(name.endswith("中文片头英文正文 - 中英字幕.mp4") for name in names)
     assert any(name.endswith("中文字幕.mp4") for name in names)
     assert any(name.endswith("中英双语字幕.srt") for name in names)
     assert any(name.endswith("竖版封面.jpg") for name in names)
@@ -506,4 +506,4 @@ def test_chinese_cover_name_follows_the_chinese_variant_chapter(db_session, tmp_
 
     package = build_readable_delivery_package(db_session, "series")
 
-    assert get_delivery_file(package, "zh", "cover").name == "奥德赛__第04章__独眼巨人__中文__竖版封面.jpg"
+    assert get_delivery_file(package, "zh", "cover").name == "奥德赛 - 第04章 - 独眼巨人 - 竖版封面.jpg"

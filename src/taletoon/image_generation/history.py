@@ -44,6 +44,20 @@ def save_run(run: GenerationRun, output_dir: Path) -> None:
     _write(Path(output_dir) / RUNS / f"{stamp}-{run.run_id}.json", run.model_dump_json().encode())
 
 
+def find_run(output_dir: Path, filename: str) -> GenerationRun | None:
+    """The run that made this image, however old it is."""
+    for path in sorted((Path(output_dir) / RUNS).glob("*.json"), reverse=True):
+        try:
+            text = path.read_text(encoding="utf-8")
+            if filename in text:
+                run = GenerationRun.model_validate_json(text)
+                if filename in run.images:
+                    return run
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def list_batches(output_dir: Path, limit: int = 30) -> list[list[GenerationRun]]:
     """Runs grouped by batch, newest batch first. Runs whose images are gone are left out."""
     batches: dict[str, list[GenerationRun]] = {}

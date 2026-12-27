@@ -20,6 +20,7 @@ from taletoon.api.ui.production_ui import PRODUCTION_CSS, PRODUCTION_UI_JS
 from taletoon.api.ui.scripts import WORKBENCH_JS
 from taletoon.api.ui.styles import FONT_LINKS, WORKBENCH_CSS
 from taletoon.api.ui.task_drawer import render_task_drawer
+from taletoon.downloads import folder_for
 
 
 def _json_for_script(value: object) -> str:
@@ -39,7 +40,8 @@ def render_app_shell(
 ) -> str:
     bootstrap = _json_for_script(payload or {})
     labels = _json_for_script({"status": TASK_STATUS_LABELS, "type": TASK_TYPE_LABELS, "stage": STAGE_LABELS})
-    drawer = render_task_drawer(payload) if task_drawer else "<div data-toast hidden></div>"
+    downloads = _json_for_script({kind: folder_for(kind) is not None for kind in ("image", "video")})
+    drawer = render_task_drawer(payload) if task_drawer else ""
     return f"""<!DOCTYPE html>
 <html lang="en" data-lang="en">
   <head>
@@ -59,8 +61,9 @@ def render_app_shell(
         {body_html}
       </main>
       {drawer}
+      <div data-toast role="status" hidden></div>
     </div>
-    <script>window.__WORKBENCH__ = {bootstrap}; window.__LABELS__ = {labels};</script>
+    <script>window.__WORKBENCH__ = {bootstrap}; window.__LABELS__ = {labels}; window.__DOWNLOADS__ = {downloads};</script>
     <script>window.__I18N__ = {i18n_bootstrap_json()};</script>
     <script>{I18N_JS}</script>
     <script>{WORKBENCH_JS}</script>
