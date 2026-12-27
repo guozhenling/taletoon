@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
+import re
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -12,6 +13,11 @@ DEFAULT_SIZE = "1024x1024"
 DEFAULT_TIMEOUT_SECONDS = 300
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 DEFAULT_IMAGE_PROMPT = "基于参考图片生成一张高质量变体，保持主体气质和构图参考，提升画面质感。"
+# The image API takes up to 16 input images per request.
+MAX_REFERENCE_IMAGES = 16
+# "auto" is not sent. gpt-image-2 stops at "high".
+QUALITIES = ("auto", "low", "medium", "high", "xhigh", "max")
+_STOPS_AT_HIGH = re.compile(r"gpt-image-2(?![.\d])", re.I)
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 
 
@@ -71,6 +77,10 @@ class ImageGenerationInput(BaseModel):
         return self.prompt
 
     def validate_mode_requirements(self) -> None:
+        if len(self.effective_image_paths()) > MAX_REFERENCE_IMAGES:
+            raise ValueError(f"参考图最多 {MAX_REFERENCE_IMAGES} 张")
+        if self.quality in {"xhigh", "max"} and _STOPS_AT_HIGH.search(self.model):
+            raise ValueError("gpt-image-2 的画质最高只到「高」")
         if self.mode == ImageGenerationMode.TEXT and not self.prompt:
             raise ValueError("文生图需要填写 prompt")
         if self.mode == ImageGenerationMode.TEXT and (self.image_path is not None or self.image_paths):
@@ -91,6 +101,22 @@ class ImageGenerationInput(BaseModel):
         return []
 
 
+class GenerationRun(BaseModel):
+    """One model's answer to one request. Runs started together share ``batch_id``."""
+
+    run_id: str
+    batch_id: str
+    created_at: datetime
+    prompt: str
+    model: str
+    size: str
+    quality: str = "auto"
+    count: int = 1
+    seconds: float = 0.0
+    references: list[str] = Field(default_factory=list)
+    images: list[str] = Field(default_factory=list)
+
+
 class GeneratedImage(BaseModel):
     filename: str
     path: str
@@ -103,3 +129,4 @@ class GeneratedImage(BaseModel):
 
 class ImageGenerationResult(BaseModel):
     images: list[GeneratedImage] = Field(default_factory=list)
+    run: GenerationRun | None = None

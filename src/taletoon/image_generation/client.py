@@ -22,6 +22,9 @@ from taletoon.provider_errors import classify_http, tag
 
 # (endpoint, model) pairs that refused ``response_format``: it is not sent to them again.
 _WITHOUT_RESPONSE_FORMAT: set[tuple[str, str]] = set()
+# Pairs that want several input images as ``image[]`` rather than a repeated
+# ``image``. The API documentation shows both, and gateways differ.
+_IMAGE_ARRAY_FIELD: set[tuple[str, str]] = set()
 
 
 class ImageGenerationError(RuntimeError):
@@ -56,6 +59,16 @@ def resolve_api_key() -> str:
 
 def _sends_response_format(request: ImageGenerationInput) -> bool:
     return (request.base_url, request.model) not in _WITHOUT_RESPONSE_FORMAT
+
+
+def _image_field(request: ImageGenerationInput) -> str:
+    several = len(request.effective_image_paths()) > 1
+    return "image[]" if several and (request.base_url, request.model) in _IMAGE_ARRAY_FIELD else "image"
+
+
+def _refuses_repeated_image(body: str) -> bool:
+    lowered = body.lower()
+    return "image[]" in lowered or ("duplicate" in lowered and "image" in lowered)
 
 
 def _json_request(request: ImageGenerationInput, api_key: str) -> urllib.request.Request:
@@ -121,7 +134,7 @@ def _multipart_request(request: ImageGenerationInput, api_key: str) -> urllib.re
     for name, value in _optional_provider_params(request).items():
         parts.append(_multipart_field(name, str(value), boundary))
     for image_path in image_paths:
-        parts.append(_multipart_file("image", Path(image_path), boundary))
+        parts.append(_multipart_file(_image_field(request), Path(image_path), boundary))
     body = b"".join(parts) + f"--{boundary}--\r\n".encode()
     return urllib.request.Request(
         f"{request.base_url.rstrip('/')}/v1/images/edits",
@@ -222,6 +235,7 @@ def generate_image_bytes(request: ImageGenerationInput) -> list[bytes]:
     """Generate images. GPT Image models always answer in base64 and some
     endpoints refuse ``response_format``; then the request is sent once more without it."""
     sent_response_format = _sends_response_format(request)  # pages run in parallel: another one may change this
+    sent_repeated_image = len(request.effective_image_paths()) > 1 and _image_field(request) == "image"
     provider_request = build_provider_request(request, resolve_api_key())
     try:
         with urllib.request.urlopen(provider_request, timeout=request.timeout) as response:
@@ -230,6 +244,9 @@ def generate_image_bytes(request: ImageGenerationInput) -> list[bytes]:
         body = exc.read().decode("utf-8", errors="replace")
         if exc.code in (400, 422) and "response_format" in body and sent_response_format:
             _WITHOUT_RESPONSE_FORMAT.add((request.base_url, request.model))
+            return generate_image_bytes(request)
+        if exc.code in (400, 422) and sent_repeated_image and _refuses_repeated_image(body):
+            _IMAGE_ARRAY_FIELD.add((request.base_url, request.model))
             return generate_image_bytes(request)
         raise ImageGenerationError(
             tag(_mapped_http_error(exc.code, body), "image", classify_http(exc.code, body))

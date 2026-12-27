@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     # Models offered on the image tool page, comma separated. IMAGE_MODEL is
     # always offered first and stays the one productions use.
     image_models: str = (
-        "gpt-image-2,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2.6-flare,gpt-image-2.6-sunburst"
+        "gpt-image-2.6-flare,gpt-image-2.6-sunburst,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2"
     )
     image_api_key: str | None = None
     # Exact 16:9 size(s) the image model accepts, e.g. "2048x1152" (first one is

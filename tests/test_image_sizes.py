@@ -113,3 +113,26 @@ def test_parallel_requests_all_recover_when_response_format_is_refused(monkeypat
     request = ImageGenerationInput(mode="text", prompt="x", base_url="https://gw.example", model="gpt-image-2.6-flare")
     with ThreadPoolExecutor(3) as pool:
         assert list(pool.map(lambda _n: generate_image_bytes(request), range(3))) == [[b"hi"]] * 3
+
+
+def test_several_references_switch_to_the_array_field_when_refused(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(image_client, "resolve_api_key", lambda: "k")
+    monkeypatch.setattr(image_client, "_IMAGE_ARRAY_FIELD", set())
+    sheets = [tmp_path / "a.png", tmp_path / "b.png"]
+    for sheet in sheets:
+        sheet.write_bytes(b"png")
+    fields: list[tuple[int, int]] = []
+
+    def fake_urlopen(request, timeout=None):  # noqa: ANN001, ANN202
+        fields.append((request.data.count(b'name="image"'), request.data.count(b'name="image[]"')))
+        if fields[-1][0] > 1:
+            error = b'{"error": {"message": "Duplicate parameter: \'image\'. Use the array syntax \'image[]\'."}}'
+            raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, io.BytesIO(error))
+        return io.BytesIO(b'{"data": [{"b64_json": "aGk="}]}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    common = {"mode": "image_text", "prompt": "x", "base_url": "https://gw.example", "model": "gpt-image-2.6-flare"}
+    assert generate_image_bytes(ImageGenerationInput(image_paths=sheets, **common)) == [b"hi"]
+    assert generate_image_bytes(ImageGenerationInput(image_paths=sheets, **common)) == [b"hi"]
+    assert generate_image_bytes(ImageGenerationInput(image_paths=sheets[:1], **common)) == [b"hi"]
+    assert fields == [(2, 0), (0, 2), (0, 2), (1, 0)]

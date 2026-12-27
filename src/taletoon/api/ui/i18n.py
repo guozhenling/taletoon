@@ -197,11 +197,14 @@ I18N_JS = r"""
       if (t !== null && t !== node.nodeValue) node.nodeValue = t;
       return;
     }
-    if (node.nodeType !== 1 || skipped(node)) return;
+    // A textarea's text belongs to the user; its placeholder is ours.
+    var isTextarea = node.tagName === "TEXTAREA" && !node.hasAttribute("data-i18n-skip");
+    if (node.nodeType !== 1 || skipped(isTextarea ? node.parentElement : node)) return;
     ATTRS.forEach(function(a){
       var v = node.getAttribute(a);
       if (v) { var t = tr(v); if (t !== null && t !== v) node.setAttribute(a, t); }
     });
+    if (isTextarea) return;
     if ((node.tagName === "INPUT" && (node.type === "button" || node.type === "submit")) && node.value) {
       var tv = tr(node.value); if (tv !== null) node.value = tv;
     }

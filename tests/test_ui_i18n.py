@@ -41,6 +41,8 @@ class _Collector(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         skip = "data-i18n-skip" in attrs
+        if tag == "textarea" and not (self._skipping() or skip):  # its placeholder is translated, its text is not
+            self.texts.extend(v for k, v in attrs.items() if k in _ATTRS and v and has_cjk(v))
         if tag not in {"br", "img", "input", "meta", "link", "hr", "source"}:
             self.stack.append((tag, skip))
         if not (self._skipping() or skip):

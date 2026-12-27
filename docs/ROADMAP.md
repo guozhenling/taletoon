@@ -62,6 +62,7 @@ Most failures in real runs fell into a few groups:
 
 ## Next
 
+- Image tool, second version (designed): edit part of an image with a brush, animated GIF output and SVG output.
 - A spending cap per production that pauses for a decision when the estimate is exceeded.
 - Record real provider responses (keys removed) to complement the documented-shape fixtures.
 
