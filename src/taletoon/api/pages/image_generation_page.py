@@ -206,9 +206,11 @@ def render_image_generation_page(payload: dict) -> str:
           <div class="image-options">
             <label>尺寸
               <select name="size">
-                <option value="1024x1024" selected>1024x1024</option>
-                <option value="1792x1024">1792x1024</option>
-                <option value="1024x1792">1024x1792</option>
+                <option value="1024x1024" selected>1024x1024（1:1）</option>
+                <option value="2048x1152">2048x1152（16:9）</option>
+                <option value="1152x2048">1152x2048（9:16）</option>
+                <option value="1792x1024">1792x1024（7:4）</option>
+                <option value="1024x1792">1024x1792（4:7）</option>
               </select>
             </label>
             <label>超时（秒）

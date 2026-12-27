@@ -152,8 +152,8 @@ def explain_failure(
             [
                 _with_note(
                     (
-                        "在 .env 加一行 IMAGE_CANVAS_SIZE=1920x1080（换成你的图片模型支持的 16:9 尺寸）。",
-                        "Add IMAGE_CANVAS_SIZE=1920x1080 to .env (a 16:9 size your image model supports).",
+                        "在 .env 加一行 IMAGE_CANVAS_SIZE=2048x1152（16:9 尺寸）。",
+                        "Add IMAGE_CANVAS_SIZE=2048x1152 to .env (a 16:9 size).",
                     )
                 )
             ],
@@ -337,6 +337,27 @@ def explain_failure(
                     (
                         f"检查 .env 里的 {env_name} 是否正确、对应 API 是否已启用。",
                         f"Check {env_name} in .env and that the API is enabled.",
+                    )
+                ),
+                ("改好后继续。", "Then continue."),
+            ],
+            action=retry,
+            settings_link=True,
+        )
+    if tagged and tagged[0] == "image" and kind == "request" and re.search(r"\bsizes?\b|divisible|尺寸", lowered):
+        return _issue(
+            "image_size_rejected",
+            ("图片模型不接受这个尺寸", "The image model does not accept this size"),
+            (
+                f"GPT Image 2 及以后的模型会自动换成合规的尺寸；这个模型有自己的尺寸规则。服务商返回：{_clip(text)}",
+                "Sizes are adjusted automatically for GPT Image 2 and later; this model has its own rules. "
+                f"The provider said: {_clip(text)}",
+            ),
+            [
+                _with_note(
+                    (
+                        "把 .env 的 IMAGE_CANVAS_SIZE 改成这个模型支持的 16:9 尺寸，或把 IMAGE_MODEL 换成 gpt-image-2.6-flare / gpt-image-2.6-sunburst。",
+                        "Set IMAGE_CANVAS_SIZE in .env to a 16:9 size this model supports, or change IMAGE_MODEL to gpt-image-2.6-flare or gpt-image-2.6-sunburst.",
                     )
                 ),
                 ("改好后继续。", "Then continue."),

@@ -28,6 +28,7 @@
 - [故事的关键情节没讲清楚](#story_logic_unclear) · The story's key reasoning is not explained
 - [多模态模型没有配置](#multimodal_missing) · The multimodal model is not set up
 - [还没有设置图片尺寸](#image_canvas_missing) · The image size is not set
+- [图片模型不接受这个尺寸](#image_size_rejected) · The image model does not accept this size
 - [本机缺少视频处理工具](#ffmpeg_missing) · The video tool is missing
 - [质量检查没有通过](#quality_gate) · A quality check did not pass
 - [同一个步骤被执行了两次](#known_bug_fixed) · A step was run twice
@@ -366,11 +367,36 @@
 
 **怎么修**
 
-1. 在 .env 加一行 IMAGE_CANVAS_SIZE=1920x1080（换成你的图片模型支持的 16:9 尺寸）。改完 .env 不需要重启服务。
+1. 在 .env 加一行 IMAGE_CANVAS_SIZE=2048x1152（16:9 尺寸）。改完 .env 不需要重启服务。
 
 <details><summary>How to fix</summary>
 
-1. Add IMAGE_CANVAS_SIZE=1920x1080 to .env (a 16:9 size your image model supports). No restart is needed after editing .env.
+1. Add IMAGE_CANVAS_SIZE=2048x1152 to .env (a 16:9 size). No restart is needed after editing .env.
+
+</details>
+
+按钮「从中断处继续」：重试失败的步骤，已完成的步骤保留。
+
+<a id="image_size_rejected"></a>
+## 图片模型不接受这个尺寸
+
+*The image model does not accept this size* · `image_size_rejected`
+
+**典型错误信息：** `HTTP 400 from image API: Invalid size '2048x1152'. Supported sizes are 1024x1024. [[image:request]]`
+
+GPT Image 2 及以后的模型会自动换成合规的尺寸；这个模型有自己的尺寸规则。服务商返回：HTTP 400 from image API: Invalid size '2048x1152'. Supported sizes are 1024x1024.
+
+> Sizes are adjusted automatically for GPT Image 2 and later; this model has its own rules. The provider said: HTTP 400 from image API: Invalid size '2048x1152'. Supported sizes are 1024x1024.
+
+**怎么修**
+
+1. 把 .env 的 IMAGE_CANVAS_SIZE 改成这个模型支持的 16:9 尺寸，或把 IMAGE_MODEL 换成 gpt-image-2.6-flare / gpt-image-2.6-sunburst。改完 .env 不需要重启服务。
+2. 改好后继续。
+
+<details><summary>How to fix</summary>
+
+1. Set IMAGE_CANVAS_SIZE in .env to a 16:9 size this model supports, or change IMAGE_MODEL to gpt-image-2.6-flare or gpt-image-2.6-sunburst. No restart is needed after editing .env.
+2. Then continue.
 
 </details>
 

@@ -52,6 +52,11 @@ EXAMPLES: list[tuple[str, str, dict[str, Any]]] = [
     ("story_logic_unclear", "story.logic_unclear：只听旁白讲不清关键情节（谁怎样发现了作弊）。", {}),
     ("multimodal_missing", "角色审核不可用：多模态模型未配置。", {"node_type": "comic_page_image"}),
     ("image_canvas_missing", "image_canvas_profile_missing", {"node_type": "comic_page_image"}),
+    (
+        "image_size_rejected",
+        tag("HTTP 400 from image API: Invalid size '2048x1152'. Supported sizes are 1024x1024.", "image", "request"),
+        {"node_type": "comic_page_image"},
+    ),
     ("ffmpeg_missing", "ffmpeg not found on PATH", {"node_type": "video_compose"}),
     ("quality_gate", "质检未通过：第 3 集字幕与配音时长不一致。", {"category": "quality"}),
     ("known_bug_fixed", "cannot transition node from succeeded to running", {}),

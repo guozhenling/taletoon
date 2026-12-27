@@ -198,18 +198,25 @@ def _check_image(settings: Settings, client: httpx.Client) -> CheckResult:
 
 
 def _check_canvas(settings: Settings) -> CheckResult:
+    from taletoon.image_generation.sizes import provider_size
     from taletoon.model_settings.service import image_canvas_profile_from_env
 
-    if image_canvas_profile_from_env(settings) is None:
+    profile = image_canvas_profile_from_env(settings)
+    if profile is None:
         return CheckResult(
             "canvas",
             "图片尺寸",
             "Image size",
             FAIL,
             "还没有设置图片尺寸。",
-            "在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）。",
+            "在 .env 设置 IMAGE_CANVAS_SIZE=2048x1152（16:9 尺寸）。",
         )
-    return CheckResult("canvas", "图片尺寸", "Image size", OK, f"使用 {settings.image_canvas_size}。")
+    wanted = profile.comic_landscape_size
+    sent = provider_size(wanted, settings.image_model)
+    message = f"使用 {wanted}。"
+    if sent != wanted:
+        message = f"设置的是 {wanted}，{settings.image_model} 不接受这个尺寸，会自动改用 {sent}（画面比例不变）。"
+    return CheckResult("canvas", "图片尺寸", "Image size", OK, message)
 
 
 def _check_tts(tts_call: Callable[[], Any] | None) -> CheckResult:

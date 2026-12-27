@@ -145,3 +145,10 @@ def test_a_new_production_is_refused_with_the_reasons(configured, monkeypatch) -
     assert response.status_code == 200
     body = response.json()
     assert body["ready"] is False and body["checks"][0]["key"] == "text"
+
+
+def test_the_size_check_says_which_size_is_really_requested(configured, monkeypatch) -> None:
+    monkeypatch.setenv("IMAGE_MODEL", "gpt-image-2.6-flare")
+    transport, _seen = _gateway()
+    canvas = {item.key: item for item in check_providers(transport=transport, tts_call=_ok_tts)}["canvas"]
+    assert canvas.status == OK and "1920x1080" in canvas.message and "2048x1152" in canvas.message

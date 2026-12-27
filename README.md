@@ -112,6 +112,8 @@ Each production page shows the estimate next to what was actually used, from eve
 
 When something fails, the production page says what happened, how to fix it and offers one button to continue. [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) lists every case; it is generated from the same catalog the page uses.
 
+`IMAGE_CANVAS_SIZE` is the 16:9 size to request for comic pages; `2048x1152` is a good value. GPT Image 2 and later only accept edges that are multiples of 16, so for those models every requested size (pages, covers, the image tool) is replaced by the closest accepted size of the same shape, for example 1920x1080 by 2048x1152. The finished pages and video stay 1920x1080. Switching between these models needs no size change.
+
 Providers are OpenAI-compatible endpoints with `Authorization: Bearer`. The one exception is Google Cloud TTS, which uses its native API when `TTS_PROVIDER` points to it.
 
 ## Development

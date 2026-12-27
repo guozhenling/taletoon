@@ -17,7 +17,11 @@ from taletoon.image_generation.schemas import (
     ImageGenerationInput,
     ImageGenerationMode,
 )
+from taletoon.image_generation.sizes import provider_size
 from taletoon.provider_errors import classify_http, tag
+
+# (endpoint, model) pairs that refused ``response_format``: it is not sent to them again.
+_WITHOUT_RESPONSE_FORMAT: set[tuple[str, str]] = set()
 
 
 class ImageGenerationError(RuntimeError):
@@ -50,14 +54,19 @@ def resolve_api_key() -> str:
     raise ImageGenerationError("Missing API key. Set IMAGE_API_KEY or OPENAI_API_KEY.")
 
 
+def _sends_response_format(request: ImageGenerationInput) -> bool:
+    return (request.base_url, request.model) not in _WITHOUT_RESPONSE_FORMAT
+
+
 def _json_request(request: ImageGenerationInput, api_key: str) -> urllib.request.Request:
     payload = {
         "model": request.model,
         "prompt": request.prompt_for_provider(),
-        "size": request.size,
+        "size": provider_size(request.size, request.model),
         "n": request.n,
-        "response_format": "b64_json",
     }
+    if _sends_response_format(request):
+        payload["response_format"] = "b64_json"
     payload.update(_optional_provider_params(request))
     return urllib.request.Request(
         f"{request.base_url.rstrip('/')}/v1/images/generations",
@@ -104,10 +113,11 @@ def _multipart_request(request: ImageGenerationInput, api_key: str) -> urllib.re
     parts = [
         _multipart_field("model", request.model, boundary),
         _multipart_field("prompt", request.prompt_for_provider(), boundary),
-        _multipart_field("size", request.size, boundary),
+        _multipart_field("size", provider_size(request.size, request.model), boundary),
         _multipart_field("n", str(request.n), boundary),
-        _multipart_field("response_format", "b64_json", boundary),
     ]
+    if _sends_response_format(request):
+        parts.append(_multipart_field("response_format", "b64_json", boundary))
     for name, value in _optional_provider_params(request).items():
         parts.append(_multipart_field(name, str(value), boundary))
     for image_path in image_paths:
@@ -209,12 +219,18 @@ def _mapped_http_error(code: int, body: str) -> str:
 
 
 def generate_image_bytes(request: ImageGenerationInput) -> list[bytes]:
+    """Generate images. GPT Image models always answer in base64 and some
+    endpoints refuse ``response_format``; then the request is sent once more without it."""
+    sent_response_format = _sends_response_format(request)  # pages run in parallel: another one may change this
     provider_request = build_provider_request(request, resolve_api_key())
     try:
         with urllib.request.urlopen(provider_request, timeout=request.timeout) as response:
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
+        if exc.code in (400, 422) and "response_format" in body and sent_response_format:
+            _WITHOUT_RESPONSE_FORMAT.add((request.base_url, request.model))
+            return generate_image_bytes(request)
         raise ImageGenerationError(
             tag(_mapped_http_error(exc.code, body), "image", classify_http(exc.code, body))
         ) from exc

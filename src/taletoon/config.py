@@ -44,7 +44,7 @@ class Settings(BaseSettings):
         "gpt-image-2,gpt-image-2.5-flare,gpt-image-2.5-sunburst,gpt-image-2.6-flare,gpt-image-2.6-sunburst"
     )
     image_api_key: str | None = None
-    # Exact 16:9 size(s) the image model accepts, e.g. "1920x1080" (first one is
+    # Exact 16:9 size(s) the image model accepts, e.g. "2048x1152" (first one is
     # used for comic pages). Used when the model-settings page has no profile.
     image_canvas_size: str = ""
     # How many page images / narration clips run at once. Empty: the

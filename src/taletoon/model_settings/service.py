@@ -326,7 +326,7 @@ def production_model_gaps() -> list[str]:
     if not resolve_provider_runtime_config("image").has_api_key:
         gaps.append("图片模型：在 .env 设置 IMAGE_API_KEY")
     if get_model_settings().image.image_canvas_profile is None:
-        gaps.append("图片尺寸：在 .env 设置 IMAGE_CANVAS_SIZE=1920x1080（图片模型支持的 16:9 尺寸）")
+        gaps.append("图片尺寸：在 .env 设置 IMAGE_CANVAS_SIZE=2048x1152（16:9 尺寸）")
     if not (settings.multimodal_enabled and settings.multimodal_base_url and settings.multimodal_api_key):
         gaps.append("多模态模型（逐页审核角色）：设置 MULTIMODAL_ENABLED=true、MULTIMODAL_BASE_URL、MULTIMODAL_API_KEY")
     if not resolve_provider_runtime_config("tts").has_api_key:
